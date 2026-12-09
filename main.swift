@@ -16,11 +16,14 @@ let usage = """
       --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
       --do restart-server     stop and start the qmd MCP server on port \(port)
       --do restart-all        restart-server, then reindex
-      --selftest              check the qmd status parser and the watcher's event filter
+      --search <text>         search the default collections like the menu does (the server must be up), print the results
+      --selftest              check the qmd status parser, the search result parser and the watcher's event filter
       --help, -h              show this help
 
     settings: defaults write com.simbarras.qmd-bar port -int <port>          (default 8181)
               defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 30, also in the menu)
+              defaults write com.simbarras.qmd-bar defaultSearchCollections -array wiki ops
+                                                     (collections ticked for search; default: qmd's default ones, also in the menu)
     """
 
 if CommandLine.arguments.contains("--help") || CommandLine.arguments.contains("-h") {
@@ -63,6 +66,14 @@ if CommandLine.arguments.contains("--selftest") {
     check(Probe.percent("\(esc)]9;4;1;12\(bel)\(esc)]9;4;1;4") == nil, "percent: cut-off code is not read as 4")
     let cleaned = Probe.clean("Indexing: 1/3\rIndexing: 3/3\r\r\n\(esc)[36mDone\(esc)[0m\(esc)]9;4;1;100\(bel)\r\n")
     check(cleaned == "Indexing: 3/3\nDone\n", "clean: \(cleaned.debugDescription)")
+    // The server's /query answer: a percent-encoded qmd:// path becomes the file in its collection's folder.
+    let found = Probe.hits(##"{"results":[{"docid":"#a1","file":"qmd://wiki/Notes/1-to-N%20Matching.md","title":"1-to-N","score":0.9,"line":3,"snippet":"3: x"},{"file":"qmd://gone/a.md","title":"","snippet":""}]}"##,
+                           roots: ["wiki": "/v"])
+    check(found.error == nil && found.hits.map(\.path) == ["/v/Notes/1-to-N Matching.md", nil], "hits: \(found)")
+    let note = "---\ntags: x\n---\n# Note\ntext\n## Part A ##\n```sh\n# not a heading\n```\nmatch here"
+    check(Probe.heading(in: note, at: 10) == "Part A", "heading: \(String(describing: Probe.heading(in: note, at: 10)))")
+    check(Probe.heading(in: note, at: 2) == nil && Probe.heading(in: note, at: 4) == "Note", "heading: before the first one")
+    check(Probe.hits(#"{"error":"bad query"}"#, roots: [:]).error == "Search failed: bad query", "hits: error")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }
     let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir
@@ -99,6 +110,15 @@ if CommandLine.arguments.contains("--print") {
     }
     dump(a.menu, 0)
     NSStatusBar.system.removeStatusItem(a.item)
+    exit(0)
+}
+
+// `QMDBar --search <text>`: the menu's search, printed.
+if let i = CommandLine.arguments.firstIndex(of: "--search"), i + 1 < CommandLine.arguments.count {
+    let ix = Probe.indexInfo()
+    let r = Probe.search(CommandLine.arguments[i + 1], in: ix.searchDefault, roots: ix.roots)
+    if let e = r.error { print(e); exit(1) }
+    for h in r.hits { print("\(h.heading ?? h.title ?? "")\n  \(h.path ?? h.file)") }
     exit(0)
 }
 

@@ -21,6 +21,12 @@ var autoIndex: Bool {
     get { prefs.object(forKey: "autoIndex") as? Bool ?? true }
     set { prefs.set(newValue, forKey: "autoIndex") }
 }
+/// Collections ticked above the search field when the app starts (Default Search menu); nil: the ones
+/// qmd searches when none are named ("Include: yes" in `qmd collection show`), as Claude's searches do.
+var defaultCollections: [String]? {
+    get { prefs.stringArray(forKey: "defaultSearchCollections") }
+    set { prefs.set(newValue, forKey: "defaultSearchCollections") }
+}
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"

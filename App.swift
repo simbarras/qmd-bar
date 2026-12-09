@@ -33,6 +33,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var spin: Timer?                          // turns the icon while indexing
     var spinFrame = 0
 
+    // Search: a field at the top of the menu, kept across rebuilds so typing survives them
+    let searchItem = NSMenuItem(title: "Search", action: nil, keyEquivalent: "")
+    let field = NSSearchField()
+    let boxes = NSStackView()                 // a checkbox per collection, above the field
+    var ticked: [String]?                     // collections ticked; nil: the default ones
+    var query = ""                            // the search whose results are shown
+    var hits: [Hit] = []
+    var searching = false
+    var searchError: String?
+
     var health: Health {
         if !snap.portOpen { return .down }
         if indexing { return .indexing }
@@ -251,6 +261,52 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         guard let d = sender.representedObject as? Double else { return }
         settle = d
         if pendingAt != nil { schedule() }   // a waiting pass now uses the new delay
+    }
+
+    /// The collections the search covers: the ticked ones, in qmd's order.
+    var searchIn: [String] {
+        let on = ticked ?? snap.index.searchDefault
+        return snap.index.collections.map(\.name).filter(on.contains)
+    }
+
+    /// A collection checkbox above the search field: the shown search runs again.
+    @objc func tick(_ sender: NSButton) {
+        ticked = sender.state == .on ? searchIn + [sender.title] : searchIn.filter { $0 != sender.title }
+        search(field)
+    }
+
+    /// Default Search: toggle a collection, or back to qmd's default ones; the checkboxes follow.
+    @objc func setDefaultCollection(_ sender: NSMenuItem) {
+        if let c = sender.representedObject as? String {
+            let d = snap.index.searchDefault
+            defaultCollections = d.contains(c) ? d.filter { $0 != c } : d + [c]
+        } else {
+            defaultCollections = nil
+        }
+        ticked = nil
+        search(field)
+    }
+
+    /// Typing in the search field (or clearing it): run the search, show the results under the field.
+    @objc func search(_ sender: NSSearchField) {
+        query = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        hits = []
+        searchError = nil
+        let cols = searchIn
+        if !query.isEmpty && cols.isEmpty && !snap.index.collections.isEmpty { searchError = "Tick a collection to search" }
+        searching = !query.isEmpty && searchError == nil
+        rebuildIfOpen()
+        guard searching else { return }
+        let q = query, roots = snap.index.roots
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Probe.search(q, in: cols, roots: roots)
+            DispatchQueue.main.async {
+                guard q == self.query else { return }   // a newer search replaced this one
+                self.searching = false
+                (self.hits, self.searchError) = r
+                self.rebuildIfOpen()
+            }
+        }
     }
 
     @objc func openPath(_ sender: NSMenuItem) {

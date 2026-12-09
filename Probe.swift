@@ -9,8 +9,25 @@ struct IndexInfo {
     var updated: String?
     var notes: [String] = []                  // "Metadata: 3 need extraction", …
     var collections: [(name: String, files: Int)] = []
+    var roots: [String: String] = [:]         // collection name → folder, to open search results
+    var included: [String] = []               // collections qmd searches when none are named
     var paths: [String] = []                  // collection folders, for the watcher
     var error: String?
+}
+
+/// A search result as the server's `/query` returns it; `path` (on disk) is filled from the collection roots.
+extension IndexInfo {
+    /// The collections a search starts with: the Default Search setting, else qmd's own default ones.
+    var searchDefault: [String] { collections.map(\.name).filter((defaultCollections ?? included).contains) }
+}
+
+struct Hit: Decodable {
+    let file: String                          // qmd://wiki/Notes/A%20note.md
+    let title: String?
+    let snippet: String?
+    let line: Int?                            // the best match, 1-based
+    var path: String?
+    var heading: String?                      // the section the match is in, read from the file
 }
 
 struct Snapshot {
@@ -125,10 +142,12 @@ enum Probe {
         }
         var info = parse(r.out)
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`
-        let paths = info.collections.compactMap { name, _ in
-            match(#"^\s+Path:\s+(.+)$"#, qmd(["collection", "show", name]).out).map { ($0[1] as NSString).resolvingSymlinksInPath }
+        for (name, _) in info.collections {
+            let show = qmd(["collection", "show", name]).out
+            info.roots[name] = match(#"^\s+Path:\s+(.+)$"#, show).map { ($0[1] as NSString).resolvingSymlinksInPath }
+            if match(#"^\s+Include:\s+no"#, show) == nil { info.included.append(name) }   // "Include:  yes (default)"
         }
-        info.paths = Array(Set(paths)).sorted()   // collections often share a folder
+        info.paths = Array(Set(info.roots.values)).sorted()   // collections often share a folder
         return info
     }
 
@@ -194,5 +213,51 @@ enum Probe {
         if lowPower && r.status == 0 { log("\(stamp()) qmd embed skipped: Low Power Mode\n") }
         log("\(stamp()) index done (exit \(r.status))\n")
         return r
+    }
+
+    // MARK: Search
+
+    /// The search Claude runs through the MCP `query` tool (keyword + semantic, no rerank: as good on this
+    /// vault and 5× faster), sent to the running server's REST `/query`, where the models are already loaded.
+    /// No collections (not known yet): the server searches its default ones.
+    static func search(_ q: String, in collections: [String], roots: [String: String]) -> (hits: [Hit], error: String?) {
+        var params: [String: Any] = ["searches": [["type": "lex", "query": q], ["type": "vec", "query": q]],
+                                     "limit": 10, "rerank": false]
+        if !collections.isEmpty { params["collections"] = collections }
+        let body = try! JSONSerialization.data(withJSONObject: params)
+        let r = run("/usr/bin/curl", ["-sS", "--max-time", "120", "-H", "Content-Type: application/json",
+                                      "--data-binary", String(decoding: body, as: UTF8.self), "http://localhost:\(port)/query"], env: nil)
+        guard r.status == 0 else { return ([], "Search needs the server: \(lastLine(r.out))") }
+        return hits(r.out, roots: roots)
+    }
+
+    /// The last Markdown heading at or above `line` (1-based), outside code blocks (checked by `--selftest`).
+    static func heading(in text: String, at line: Int) -> String? {
+        var found: String?, fenced = false
+        for l in text.components(separatedBy: "\n").prefix(line) {
+            if l.hasPrefix("```") || l.hasPrefix("~~~") { fenced.toggle() }
+            else if !fenced, let m = match(#"^#{1,6}\s+(.+?)[\s#]*$"#, l) { found = m[1] }
+        }
+        return found
+    }
+
+    /// The server's `/query` answer as results with their file on disk, or its error (checked by `--selftest`).
+    static func hits(_ json: String, roots: [String: String]) -> (hits: [Hit], error: String?) {
+        struct Results: Decodable { let results: [Hit] }
+        let data = Data(json.utf8)
+        guard let r = try? JSONDecoder().decode(Results.self, from: data) else {
+            let e = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            return ([], "Search failed: \(e ?? lastLine(json))")
+        }
+        return (r.results.map { h in
+            var h = h
+            // qmd://<collection>/<percent-encoded path in that collection's folder>
+            let parts = h.file.replacingOccurrences(of: "qmd://", with: "").split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2, let root = roots[parts[0]], let rel = parts[1].removingPercentEncoding { h.path = root + "/" + rel }
+            if let p = h.path, let line = h.line, let text = try? String(contentsOfFile: p, encoding: .utf8) {
+                h.heading = heading(in: text, at: line)
+            }
+            return h
+        }, nil)
     }
 }

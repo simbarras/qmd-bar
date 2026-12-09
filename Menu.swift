@@ -86,6 +86,8 @@ extension App {
         menuOpen = true
         build()
         refresh(full: true)
+        // Type right away: focus the search field once the menu's window is up.
+        RunLoop.main.perform(inModes: [.eventTracking]) { self.field.window?.makeFirstResponder(self.field) }
     }
 
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
@@ -115,9 +117,53 @@ extension App {
     }
 
     func build() {
-        menu.removeAllItems()
+        for i in menu.items where i !== searchItem { menu.removeItem(i) }   // the field keeps focus and text
         let s = snap
         let ix = s.index
+
+        // Search, as Claude searches through qmd's MCP server; a result opens in the default app for .md.
+        if searchItem.view == nil {
+            field.target = self
+            field.action = #selector(search(_:))
+            field.frame = NSRect(x: 14, y: 4, width: 292, height: 22)
+            field.autoresizingMask = .width
+            boxes.frame = NSRect(x: 14, y: 30, width: 292, height: 20)   // shortcut: one row, many collections overflow it
+            boxes.autoresizingMask = .width
+            let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 54))
+            v.autoresizingMask = .width
+            v.addSubview(boxes)
+            v.addSubview(field)
+            searchItem.view = v
+        }
+        // Checkboxes, not menu items: clicking a menu item would close the menu. Rebuilt only when collections change.
+        let names = ix.collections.map(\.name)
+        if boxes.arrangedSubviews.compactMap({ ($0 as? NSButton)?.title }) != names {
+            boxes.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for n in names { boxes.addArrangedSubview(NSButton(checkboxWithTitle: n, target: self, action: #selector(tick(_:)))) }
+        }
+        let on = searchIn
+        for case let b as NSButton in boxes.arrangedSubviews { b.state = on.contains(b.title) ? .on : .off }
+        field.placeholderString = on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")
+        if searchItem.menu == nil { menu.addItem(searchItem) }
+        if searching { add("Searching…", enabled: false) }
+        if let e = searchError { add(e, dot: .systemRed) }
+        if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", enabled: false) }
+        for h in hits {
+            let loc = (h.file.replacingOccurrences(of: "qmd://", with: "")).removingPercentEncoding ?? h.file
+            let file = ((loc as NSString).lastPathComponent as NSString).deletingPathExtension
+            let name = h.heading.map { $0 == file ? file : "\(file) · \($0)" } ?? file   // an H1 repeating the name adds nothing
+            let i = add(name, #selector(openPath(_:)), enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
+            i.representedObject = h.path
+            i.toolTip = h.snippet
+            let t = NSMutableAttributedString(string: name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            // The folder inside its collection ("Notes/Concepts"), or the collection's name for a file at its root.
+            let parts = loc.split(separator: "/", maxSplits: 1).map(String.init)
+            let dir = parts.count == 2 ? (parts[1] as NSString).deletingLastPathComponent : ""
+            t.append(NSAttributedString(string: "\n" + (dir.isEmpty ? parts[0] : dir), attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                                                                         .foregroundColor: NSColor.secondaryLabelColor]))
+            i.attributedTitle = t
+        }
+        menu.addItem(.separator())
 
         // Header
         let header = NSMenuItem()
@@ -197,6 +243,17 @@ extension App {
         add("Settings").submenu = settings
         add("Open Index Log", #selector(openIndexLog), to: settings)
         add("Open Server Log", #selector(openServerLog), to: settings)
+        let defaultMenu = NSMenu()
+        add("qmd's Default (\(ix.included.joined(separator: ", ")))", #selector(setDefaultCollection(_:)), to: defaultMenu)
+            .state = defaultCollections == nil ? .on : .off
+        defaultMenu.addItem(.separator())
+        for c in ix.collections {
+            let i = add(c.name, #selector(setDefaultCollection(_:)), to: defaultMenu)
+            i.representedObject = c.name
+            i.state = ix.searchDefault.contains(c.name) ? .on : .off
+        }
+        let d = ix.searchDefault
+        add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), to: settings).submenu = defaultMenu
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
