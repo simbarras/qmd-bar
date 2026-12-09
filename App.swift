@@ -29,7 +29,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
     var cleanupNext = false                   // the next pass ends with `qmd cleanup` (the orphans row)
-    var lastIndex: (time: Date, exit: Int32)?
+    var lastIndex: (time: Date, exit: Int32, secs: Double)?
     var orphans: Int?                         // what `qmd cleanup` would remove, counted after each pass; nil: not yet, or the dry run failed
     var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
     var spin: Timer?                          // turns the icon while indexing
@@ -47,6 +47,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var hits: [Hit] = []
     var searching = false
     var searchError: String?
+    var searchTime: Double?                   // how long the shown results took, in seconds
 
     var health: Health {
         if !snap.serverUp { return .down }
@@ -215,6 +216,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         updateIcon()
         rebuildIfOpen()
         DispatchQueue.global(qos: .utility).async {
+            let t0 = Date()
             let r = Probe.indexPass(cleanup: cleanup) { step, pct in
                 DispatchQueue.main.async {
                     if let p = self.progress, p == (step, pct) { return }
@@ -223,6 +225,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
                     self.rebuildIfOpen()
                 }
             }
+            let secs = Date().timeIntervalSince(t0)
             let orphans = Probe.orphanCount()
             DispatchQueue.main.async {
                 self.orphans = orphans
@@ -232,7 +235,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
                 }
                 self.indexing = false
                 self.progress = nil
-                self.lastIndex = (Date(), r.status)
+                self.lastIndex = (Date(), r.status, secs)
                 if self.dirty { self.dirty = false; self.reindex() }
                 else { self.updateIcon(); self.refresh(full: true) }
             }
@@ -342,10 +345,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         guard searching else { return }
         let q = query, roots = snap.index.roots, rr = rerank
         DispatchQueue.global(qos: .userInitiated).async {
+            let t0 = Date()
             let r = Probe.search(q, in: cols, rerank: rr, roots: roots)
+            let secs = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
                 guard q == self.query else { return }   // a newer search replaced this one
                 self.searching = false
+                self.searchTime = secs
                 (self.hits, self.searchError) = r
                 self.rebuildIfOpen()
             }

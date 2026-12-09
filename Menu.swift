@@ -175,7 +175,7 @@ extension App {
         if searching { add("Searching…", icon: "ellipsis.circle", enabled: false) }
         if let e = searchError { add(e, dot: .systemRed) }
         if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", icon: "questionmark.circle", enabled: false) }
-        if !hits.isEmpty { section("Results") }
+        if !hits.isEmpty { section("Results" + (searchTime.map { " · " + Self.secs($0) } ?? "")) }
         for h in hits {
             let rel = h.rel ?? h.file
             let file = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -227,13 +227,13 @@ extension App {
         }
         // One row: last pass · orphan count (nil: no pass yet, or the dry run failed); worst colour wins.
         let failed = (lastIndex?.exit ?? 0) != 0
-        let dirty = (orphans ?? 0) > 0
         let row = [lastIndex.map { failed ? "Last index failed" : "Last index \(Self.ago($0.time))" },
                    orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
         let subs = [lastIndex.flatMap { failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
-                    dirty ? (indexing ? "Clean up after this pass" : "Click to re-index and clean up") : nil].compactMap { $0 }
+                    lastIndex.map { "Took \(Self.secs($0.secs))" },
+                    indexing ? "Clean up after this pass" : "Click to re-index and clean up"].compactMap { $0 }
         if !row.isEmpty {
-            add(row.joined(separator: " · "), dirty ? #selector(cleanUp) : failed ? #selector(openIndexLog) : nil,
+            add(row.joined(separator: " · "), #selector(cleanUp),
                 dot: failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
                 sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
         }
@@ -313,6 +313,9 @@ extension App {
         f.allowedUnits = [.hour, .minute, .second]
         return f.string(from: s) ?? "\(Int(s)) s"
     }
+
+    /// A measured time: tenths under a minute ("0.8s"), else minutes and seconds.
+    static func secs(_ s: Double) -> String { s < 60 ? String(format: "%.1fs", s) : duration(s.rounded()) }
 
     /// Orphans as a share of the vectors: dead rows vector search still scans, and that can crowd out real hits.
     /// Under 5 % fine, under 20 % worth a clean-up, else red.
