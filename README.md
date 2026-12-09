@@ -39,3 +39,7 @@ Restart the app after changing them.
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # reindex | restart-server | restart-all
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --help                  # all options
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
