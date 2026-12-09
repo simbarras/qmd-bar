@@ -219,7 +219,7 @@ extension App {
             for p in watched {
                 add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", to: folders).representedObject = p
             }
-            add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: .systemGreen,
+            add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: pending == nil ? .systemGreen : .systemBlue,
                 sub: pending ?? "No change detected").submenu = folders
         }
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
