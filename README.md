@@ -1,23 +1,41 @@
 # QMD Bar
 
-Menu bar app for the vault's qmd services. It drives what already exists:
+A macOS menu bar app that keeps [qmd](https://github.com/tobi/qmd) running for you:
 
-- launchd jobs `com.simbarras.qmd-mcp` (MCP server, `:8181`) and `com.simbarras.qmd-watch` (re-index watcher)
-- `~/.qmd-service.sh status` for the index numbers, `~/.cache/qmd/watch.log` for the last pass
+- **MCP server**: starts `qmd mcp --http --daemon` at launch (`http://localhost:8181/mcp`) and starts it again if it stops.
+- **Auto re-index**: watches the folder of every qmd collection and runs `qmd update` then `qmd embed` once markdown changes have settled (60 s). It also runs one pass at launch to catch up.
+- **Status**: docs, vectors, collections and pending work from `qmd status`.
+
+Requirements: macOS 13+, and `qmd` on your login shell's PATH (the app reads your shell's environment, so Homebrew, nvm and bun installs all work). Add your folders with `qmd collection add` first.
 
 | Icon | Meaning |
 |---|---|
-| doc + magnifier | server up, watcher idle, last pass ok |
-| circular arrows | a pass is running (`qmd update/cleanup/embed`) |
-| magnifier + ! | watcher paused or stopped, last pass failed, or `qmd status` failed |
-| triangle + ! | server down or port 8181 closed |
+| doc + magnifier | server up, auto re-index on, last pass ok |
+| circular arrows | a re-index pass is running |
+| magnifier + ! | auto re-index paused, last pass failed, or `qmd status` failed |
+| triangle + ! | server down |
 
-Actions: **Re-index Now** (⌘R) restarts the watcher, which indexes on start, so only one indexer ever runs and its output lands in `watch.log`. **Restart Server / Restart All**, **Pause/Resume Auto Re-index** and **Stop/Start Server** (`launchctl bootout/bootstrap`; a stopped job comes back at next login), the two logs, **Launch at Login**.
+Menu: **Re-index Now** (⌘R), **Restart Server**, **Restart All**, **Pause/Resume Auto Re-index**, **Stop/Start Server**, **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`), **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`), **Launch at Login**. The server is a qmd daemon, so it keeps serving after you quit the app.
 
-Refresh: launchd, port and running-process checks every 5 s; `qmd status` every minute, when the menu opens, and when a pass ends.
+## Install
 
 ```bash
-./build.sh                                              # build, install to ~/Applications, relaunch
-~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --print   # print the menu as text
-~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex   # run a menu action (reindex|restart-server|restart-all)
+./build.sh   # builds build/QMD Bar.app, installs it in ~/Applications and launches it
+```
+
+## Settings
+
+```bash
+defaults write com.simbarras.qmd-bar port -int 9000             # server port (default 8181)
+defaults write com.simbarras.qmd-bar settleSeconds -int 30      # quiet time before a re-index (default 60)
+```
+
+Restart the app after changing them.
+
+## Command line
+
+```bash
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --print                 # print the menu as text
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # reindex | restart-server | restart-all
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --help                  # all options
 ```

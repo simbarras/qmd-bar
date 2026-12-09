@@ -1,37 +1,21 @@
-// QMD Bar: a menu bar app for the qmd services of the Obsidian vault.
-// It reads and drives what already exists, nothing more:
-//   launchd jobs com.simbarras.qmd-mcp (MCP server on :8181) and com.simbarras.qmd-watch (re-index watcher)
-//   ~/.qmd-service.sh status   (qmd status with the right PATH)
-//   ~/.cache/qmd/watch.log     (the watcher's "[time] index done (exit N)" stamps)
-// Build and install: ./build.sh
+// QMD Bar: a menu bar app that keeps qmd running for you.
+//   - the MCP server: `qmd mcp --http --daemon` on localhost (port 8181 by default), restarted if it dies
+//   - auto re-index: watches every collection folder and runs `qmd update` + `qmd embed` once changes settle
+//   - the index numbers from `qmd status`
+// Only requirement: qmd on your login shell's PATH. Build and install: ./build.sh
 
 import AppKit
 import ServiceManagement
 
-// MARK: - Configuration
+// MARK: - Configuration (`defaults write com.simbarras.qmd-bar <key> <value>`)
 
+let prefs = UserDefaults.standard
+let port = prefs.integer(forKey: "port") > 0 ? prefs.integer(forKey: "port") : 8181
+let settle = prefs.double(forKey: "settleSeconds") > 0 ? prefs.double(forKey: "settleSeconds") : 60
 let home = FileManager.default.homeDirectoryForCurrentUser.path
-let serviceScript = "\(home)/.qmd-service.sh"
-let watchLog = "\(home)/.cache/qmd/watch.log"
-let serverLog = "\(home)/.cache/qmd/mcp.log"
-let launchAgents = "\(home)/Library/LaunchAgents"
-let port = 8181
-let domain = "gui/\(getuid())"
-
-enum Service: String {
-    case server = "com.simbarras.qmd-mcp"
-    case watcher = "com.simbarras.qmd-watch"
-    var plist: String { "\(launchAgents)/\(rawValue).plist" }
-    var target: String { "\(domain)/\(rawValue)" }
-}
+let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"
 
 // MARK: - Model
-
-struct Job {
-    var loaded = false
-    var pid: Int?
-    var running: Bool { pid != nil }
-}
 
 struct IndexInfo {
     var docs: Int?
@@ -40,41 +24,62 @@ struct IndexInfo {
     var updated: String?
     var notes: [String] = []                  // "Metadata: 3 need extraction", …
     var collections: [(String, Int)] = []
+    var paths: [String] = []                  // collection folders, for the watcher
     var error: String?
 }
 
 struct Snapshot {
-    var server = Job()
-    var watcher = Job()
     var portOpen = false
-    var indexing = false
-    var lastIndex: (time: String, exit: Int)?
     var index = IndexInfo()
-
-    enum Health { case ok, indexing, warning, down }
-    var health: Health {
-        if !server.running || !portOpen { return .down }
-        if indexing { return .indexing }
-        if !watcher.running || (lastIndex?.exit ?? 0) != 0 || index.error != nil { return .warning }
-        return .ok
-    }
 }
+
+enum Health { case ok, indexing, warning, down }
 
 // MARK: - Probing (off the main thread)
 
 enum Probe {
+    /// The login shell's environment: an app starts with a bare PATH, and qmd (and node) usually live
+    /// on a Homebrew/nvm/bun path that only the shell sets up.
+    static let env: [String: String] = {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let mark = "__QMDBAR_ENV__"
+        let r = run(shell, ["-ilc", "echo \(mark); /usr/bin/env"], env: nil)
+        guard let tail = r.out.components(separatedBy: mark + "\n").last, r.status == 0 else {
+            return ProcessInfo.processInfo.environment
+        }
+        var e: [String: String] = [:]
+        for line in tail.split(separator: "\n") {   // shortcut: multi-line env values are dropped, fine for PATH & co.
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            e[String(line[..<eq])] = String(line[line.index(after: eq)...])
+        }
+        return e["PATH"] == nil ? ProcessInfo.processInfo.environment : e
+    }()
+
+    static var serverLog: String {
+        "\(env["XDG_CACHE_HOME"] ?? "\(home)/.cache")/qmd/mcp.log"
+    }
+
     @discardableResult
-    static func run(_ exe: String, _ args: [String]) -> (status: Int32, out: String) {
+    static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env) -> (status: Int32, out: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
+        if let env { p.environment = env }
         let pipe = Pipe()
+        p.standardInput = FileHandle.nullDevice
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { return (-1, "\(error)") }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        let out = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+        return (p.terminationStatus, out)
+    }
+
+    static func qmd(_ args: [String]) -> (status: Int32, out: String) {
+        let r = run("/usr/bin/env", ["qmd"] + args)
+        return r.status == 127 ? (127, "qmd not found on your login shell's PATH") : r
     }
 
     static func match(_ pattern: String, _ s: String) -> [String]? {
@@ -85,46 +90,16 @@ enum Probe {
         }
     }
 
-    static func jobs() -> [String: Job] {
-        var jobs: [String: Job] = [:]
-        for line in run("/bin/launchctl", ["list"]).out.split(separator: "\n") {
-            let f = line.split(separator: "\t")
-            guard f.count == 3, f[2].hasPrefix("com.simbarras.qmd") else { continue }
-            jobs[String(f[2])] = Job(loaded: true, pid: Int(f[0]))
-        }
-        return jobs
-    }
-
-    static func tail(_ path: String, bytes: UInt64 = 32_768) -> [Substring] {
-        guard let fh = FileHandle(forReadingAtPath: path) else { return [] }
-        defer { try? fh.close() }
-        let end = fh.seekToEndOfFile()
-        fh.seek(toFileOffset: end > bytes ? end - bytes : 0)
-        return String(decoding: fh.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
-    }
-
-    /// From the watcher's stamps: is a pass under way, and how did the last one end.
-    static func watchLogState() -> (inProgress: Bool, last: (String, Int)?) {
-        var latest: String?
-        var last: (String, Int)?
-        for line in tail(watchLog).reversed() {
-            guard let m = match(#"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] (.*)$"#, String(line)) else { continue }
-            if latest == nil { latest = m[2] }
-            if let d = match(#"index done \(exit (\d+)\)"#, m[2]) {
-                last = (m[1], Int(d[1]) ?? -1)
-                break
-            }
-        }
-        let inProgress = latest.map { $0.contains("re-indexing") || $0.hasPrefix("watcher started") } ?? false
-        return (inProgress, last)
+    static func lastLine(_ s: String) -> String {
+        s.split(separator: "\n").last.map(String.init) ?? ""
     }
 
     static func indexInfo() -> IndexInfo {
-        let r = run("/bin/zsh", [serviceScript, "status"])
-        let out = r.out.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+        let r = qmd(["status"])
+        let out = r.out
         var info = IndexInfo()
         guard r.status == 0 else {
-            info.error = out.split(separator: "\n").last.map(String.init) ?? "qmd status failed (\(r.status))"
+            info.error = lastLine(out).isEmpty ? "qmd status failed (\(r.status))" : lastLine(out)
             return info
         }
         info.docs = match(#"Total:\s+(\d+)"#, out).flatMap { Int($0[1]) }
@@ -144,21 +119,48 @@ enum Probe {
                 info.collections.append((c, Int(m[1]) ?? 0)); current = nil
             }
         }
+        // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`
+        let paths = info.collections.compactMap { name, _ in
+            match(#"^\s+Path:\s+(.+)$"#, qmd(["collection", "show", name]).out).map { ($0[1] as NSString).resolvingSymlinksInPath }
+        }
+        info.paths = Array(Set(paths)).sorted()   // collections often share a folder
         return info
     }
 
     static func snapshot(full: Bool, previous: Snapshot) -> Snapshot {
         var s = previous
-        let jobs = jobs()
-        s.server = jobs[Service.server.rawValue] ?? Job()
-        s.watcher = jobs[Service.watcher.rawValue] ?? Job()
-        s.portOpen = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"]).status == 0
-        let log = watchLogState()
-        let qmdBusy = run("/usr/bin/pgrep", ["-f", "bin/qmd (update|cleanup|embed)"]).status == 0
-        s.indexing = qmdBusy || (s.watcher.running && log.inProgress)
-        s.lastIndex = log.last.map { (time: $0.0, exit: $0.1) }
+        s.portOpen = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
         if full { s.index = indexInfo() }
         return s
+    }
+
+    /// One re-index pass, appended to the index log. Returns the exit status of the first failing step.
+    static func indexPass() -> Int32 {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: (indexLog as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if let size = (try? fm.attributesOfItem(atPath: indexLog))?[.size] as? Int, size > 5_000_000 {
+            try? fm.removeItem(atPath: indexLog)   // keep the log small; the latest passes are what matter
+        }
+        func log(_ s: String) {
+            if !fm.fileExists(atPath: indexLog) { fm.createFile(atPath: indexLog, contents: nil) }
+            guard let fh = FileHandle(forWritingAtPath: indexLog) else { return }
+            fh.seekToEndOfFile()
+            fh.write(Data(s.utf8))
+            try? fh.close()
+        }
+        let stamp = { () -> String in
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return "[\(f.string(from: Date()))]"
+        }
+        var status: Int32 = 0
+        for step in [["update"], ["embed"]] {
+            log("\(stamp()) qmd \(step.joined(separator: " "))\n")
+            let r = qmd(step)
+            log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")
+            status = r.status
+            if status != 0 { break }
+        }
+        log("\(stamp()) index done (exit \(status))\n")
+        return status
     }
 }
 
@@ -169,8 +171,37 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let menu = NSMenu()
     var snap = Snapshot()
     var busy = false
+    var fullPending = false
     var menuOpen = false
     var ticks = 0
+    var started = false
+
+    // Server: kept up while enabled; a failed start is retried at most every 30 s.
+    var serverEnabled: Bool {
+        get { prefs.object(forKey: "serverEnabled") as? Bool ?? true }
+        set { prefs.set(newValue, forKey: "serverEnabled") }
+    }
+    var serverError: String?
+    var lastStart = Date.distantPast
+
+    // Auto re-index
+    var autoIndex: Bool {
+        get { prefs.object(forKey: "autoIndex") as? Bool ?? true }
+        set { prefs.set(newValue, forKey: "autoIndex") }
+    }
+    var stream: FSEventStreamRef?
+    var watched: [String] = []
+    var pending: DispatchWorkItem?
+    var indexing = false
+    var dirty = false                         // changes arrived during a pass: run another one after it
+    var lastIndex: (time: Date, exit: Int32)?
+
+    var health: Health {
+        if !snap.portOpen { return .down }
+        if indexing { return .indexing }
+        if !autoIndex || (lastIndex?.exit ?? 0) != 0 || snap.index.error != nil { return .warning }
+        return .ok
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.delegate = self
@@ -181,33 +212,78 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.ticks += 1
-            self.refresh(full: self.ticks % 12 == 0)   // qmd status once a minute, the cheap checks every 5 s
+            self.refresh(full: self.ticks % 12 == 0)   // qmd status once a minute, the port check every 5 s
         }
     }
 
     func refresh(full: Bool) {
-        guard !busy else { return }
+        guard !busy else { fullPending = fullPending || full; return }
         busy = true
         let previous = snap
         DispatchQueue.global(qos: .utility).async {
-            var s = Probe.snapshot(full: full, previous: previous)
-            if !full && previous.indexing && !s.indexing {   // a pass just ended: fresh numbers
-                s.index = Probe.indexInfo()
-            }
+            let s = Probe.snapshot(full: full, previous: previous)
             DispatchQueue.main.async {
                 self.snap = s
                 self.busy = false
+                if full { self.watch(s.index.paths) }
+                if !self.started {                    // first probe done: start what should run
+                    self.started = true
+                    if self.autoIndex { self.reindex() }   // catch up on changes made while we were not running
+                }
+                if self.serverEnabled && !s.portOpen && Date().timeIntervalSince(self.lastStart) > 30 {
+                    self.startServer()
+                }
                 self.updateIcon()
                 if self.menuOpen { self.build() }
+                if self.fullPending { self.fullPending = false; self.refresh(full: true) }
             }
         }
+    }
+
+    // MARK: Watcher
+
+    func watch(_ paths: [String]) {
+        guard paths != watched else { return }
+        if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); stream = nil }
+        watched = paths
+        guard !paths.isEmpty else { return }
+        var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                       retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+            let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
+            let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
+            if changed.contains(where: app.relevant) { app.changed() }
+        }
+        guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
+                                          FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 2,
+                                          FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents))
+        else { return }
+        FSEventStreamSetDispatchQueue(s, .main)
+        FSEventStreamStart(s)
+        stream = s
+    }
+
+    /// A markdown file outside hidden folders (.git, .obsidian, .trash…).
+    /// shortcut: ignores each collection's glob pattern; a stray pass is a cheap no-op for qmd.
+    func relevant(_ path: String) -> Bool {
+        guard path.lowercased().hasSuffix(".md") else { return false }
+        let root = watched.first { path.hasPrefix($0) } ?? ""
+        return !path.dropFirst(root.count).contains("/.")
+    }
+
+    func changed() {
+        guard autoIndex else { return }
+        pending?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.reindex() }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: w)
     }
 
     // MARK: Icon
 
     func updateIcon() {
         let (symbol, tip): (String, String) = {
-            switch snap.health {
+            switch health {
             case .ok: return ("doc.text.magnifyingglass", "qmd: up, index current")
             case .indexing: return ("arrow.triangle.2.circlepath", "qmd: indexing…")
             case .warning: return ("exclamationmark.magnifyingglass", "qmd: needs attention")
@@ -266,20 +342,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Services
         let server: (String, NSColor) =
-            s.server.running && s.portOpen ? ("Server: up on :\(port)", .systemGreen)
-            : s.server.running ? ("Server: running, port \(port) closed", .systemOrange)
-            : s.server.loaded ? ("Server: crashed, launchd restarting it", .systemRed)
-            : ("Server: stopped", .systemRed)
+            s.portOpen ? ("Server: up on http://localhost:\(port)/mcp", .systemGreen)
+            : !serverEnabled ? ("Server: stopped", .systemRed)
+            : serverError.map { ("Server: down · \($0)", .systemRed) } ?? ("Server: starting…", .systemOrange)
         add(server.0, dot: server.1)
 
         let watcher: (String, NSColor) =
-            s.indexing ? ("Watcher: indexing…", .systemBlue)
-            : s.watcher.running ? ("Watcher: watching for changes", .systemGreen)
-            : s.watcher.loaded ? ("Watcher: crashed, launchd restarting it", .systemRed)
-            : ("Watcher: paused (no auto re-index)", .systemOrange)
+            indexing ? ("Auto re-index: indexing…", .systemBlue)
+            : !autoIndex ? ("Auto re-index: paused", .systemOrange)
+            : watched.isEmpty ? ("Auto re-index: no collection to watch", .systemOrange)
+            : ("Auto re-index: watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", .systemGreen)
         add(watcher.0, dot: watcher.1)
 
-        if let last = s.lastIndex {
+        if let last = lastIndex {
             let ok = last.exit == 0
             add("Last index: \(Self.shortTime(last.time))" + (ok ? "" : " · failed (exit \(last.exit))"),
                 dot: ok ? nil : .systemRed, indent: 1)
@@ -295,14 +370,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Actions
         menu.addItem(.separator())
-        add(s.indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", enabled: !s.indexing)
+        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", enabled: !indexing)
         add("Restart Server", #selector(restartServer))
         add("Restart All", #selector(restartAll))
-        add(s.watcher.loaded ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleWatcher))
-        add(s.server.loaded ? "Stop Server" : "Start Server", #selector(toggleServer))
+        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex))
+        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer))
 
         menu.addItem(.separator())
-        add("Open Watcher Log", #selector(openWatchLog))
+        add("Open Index Log", #selector(openIndexLog))
         add("Open Server Log", #selector(openServerLog))
 
         menu.addItem(.separator())
@@ -311,22 +386,29 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q").target = NSApp
     }
 
-    static func shortTime(_ stamp: String) -> String {
+    static func shortTime(_ d: Date) -> String {
         let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        guard let d = f.date(from: stamp) else { return stamp }
-        let out = DateFormatter()
-        out.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "EEE d MMM, HH:mm"
-        return out.string(from: d)
+        f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "EEE d MMM, HH:mm"
+        return f.string(from: d)
     }
 
     // MARK: Actions
 
-    func launchctl(_ args: [String]) {
+    /// Run qmd commands in order, stopping at the first failure; then refresh.
+    func act(_ steps: [[String]], quiet: Bool = false) {
+        let work = { () -> String? in
+            for step in steps {
+                let r = Probe.qmd(step)
+                if r.status != 0 { return "qmd \(step.joined(separator: " ")): \(Probe.lastLine(r.out))" }
+            }
+            return nil
+        }
+        if Self.cli { print(work() ?? "ok"); return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = Probe.run("/bin/launchctl", args)
+            let err = work()
             DispatchQueue.main.async {
-                if r.status != 0 { self.alert("launchctl \(args.joined(separator: " ")) failed", r.out) }
+                self.serverError = err
+                if let err, !quiet { self.alert("qmd failed", err) }
                 for delay in [1.0, 4.0] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self.refresh(full: true) }
                 }
@@ -334,42 +416,72 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The watcher indexes on start (catching up on everything), so a re-index is a watcher (re)start:
-    /// one indexer at a time, and its output lands in watch.log like every other pass.
-    @objc func reindex() {
-        if snap.watcher.loaded { launchctl(["kickstart", "-k", Service.watcher.target]) }
-        else { launchctl(["bootstrap", domain, Service.watcher.plist]) }
+    let startCommand = ["mcp", "--http", "--daemon", "--port", "\(port)"]
+
+    func startServer() {
+        lastStart = Date()
+        act([startCommand], quiet: true)
     }
 
-    @objc func restartServer() { launchctl(["kickstart", "-k", Service.server.target]) }
+    @objc func reindex() {
+        pending?.cancel()
+        if Self.cli { print("index done (exit \(Probe.indexPass())), log: \(indexLog)"); return }
+        guard !indexing else { dirty = true; return }
+        indexing = true
+        updateIcon()
+        if menuOpen { build() }
+        DispatchQueue.global(qos: .utility).async {
+            let status = Probe.indexPass()
+            DispatchQueue.main.async {
+                self.indexing = false
+                self.lastIndex = (Date(), status)
+                if self.dirty { self.dirty = false; self.reindex() }
+                else { self.updateIcon(); self.refresh(full: true) }
+            }
+        }
+    }
+
+    @objc func restartServer() {
+        serverEnabled = true
+        lastStart = Date()
+        act([["mcp", "stop"], startCommand])
+    }
 
     @objc func restartAll() {
         restartServer()
         reindex()
     }
 
-    @objc func toggleWatcher() {
-        if snap.watcher.loaded { launchctl(["bootout", Service.watcher.target]) }
-        else { launchctl(["bootstrap", domain, Service.watcher.plist]) }
+    @objc func toggleAutoIndex() {
+        autoIndex.toggle()
+        if autoIndex { reindex() } else { pending?.cancel() }
+        updateIcon()
     }
 
     @objc func toggleServer() {
-        if snap.server.loaded {
+        if serverEnabled {
             let a = NSAlert()
             a.messageText = "Stop the qmd server?"
-            a.informativeText = "Claude loses vault search until you start it again (or until next login)."
+            a.informativeText = "MCP clients lose qmd search until you start it again."
             a.addButton(withTitle: "Stop")
             a.addButton(withTitle: "Cancel")
             NSApp.activate(ignoringOtherApps: true)
             guard a.runModal() == .alertFirstButtonReturn else { return }
-            launchctl(["bootout", Service.server.target])
+            serverEnabled = false
+            act([["mcp", "stop"]])
         } else {
-            launchctl(["bootstrap", domain, Service.server.plist])
+            serverEnabled = true
+            startServer()
         }
     }
 
-    @objc func openWatchLog() { NSWorkspace.shared.open(URL(fileURLWithPath: watchLog)) }
-    @objc func openServerLog() { NSWorkspace.shared.open(URL(fileURLWithPath: serverLog)) }
+    @objc func openIndexLog() { open(indexLog) }
+    @objc func openServerLog() { open(Probe.serverLog) }
+
+    func open(_ path: String) {
+        guard FileManager.default.fileExists(atPath: path) else { return alert("No log yet", path) }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
 
     @objc func toggleLogin() {
         do {
@@ -392,12 +504,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+let usage = """
+    QMD Bar: keeps qmd running (MCP server + auto re-index). Run without arguments to start the menu bar app.
+
+    usage: QMDBar [--print | --do <action> | --help]
+      --print                 probe once and print the menu as text
+      --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
+      --do restart-server     stop and start the qmd MCP server on port \(port)
+      --do restart-all        restart-server, then reindex
+      --help, -h              show this help
+
+    settings: defaults write com.simbarras.qmd-bar port -int <port>          (default 8181)
+              defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 60)
+    """
+
+if CommandLine.arguments.contains("--help") || CommandLine.arguments.contains("-h") {
+    print(usage)
+    exit(0)
+}
+
 // `QMDBar --print`: probe once and print the menu as text (a check without clicking the menu bar).
 if CommandLine.arguments.contains("--print") {
     let a = App()
     a.snap = Probe.snapshot(full: true, previous: Snapshot())
+    a.watched = a.snap.index.paths
     a.build()
-    print("icon: \(a.snap.health)")
+    print("icon: \(a.health)")
     for i in a.menu.items {
         let mark = i.image != nil ? "● " : i.state == .on ? "✓ " : ""
         print(i.isSeparatorItem ? "—" : String(repeating: "  ", count: i.indentationLevel) + mark + i.title
@@ -408,17 +540,15 @@ if CommandLine.arguments.contains("--print") {
 }
 
 // `QMDBar --do reindex|restart-server|restart-all`: run one menu action from the shell, same code path.
-if let i = CommandLine.arguments.firstIndex(of: "--do"), i + 1 < CommandLine.arguments.count {
+if let i = CommandLine.arguments.firstIndex(of: "--do") {
     App.cli = true
     let a = App()
-    a.snap = Probe.snapshot(full: false, previous: Snapshot())
-    switch CommandLine.arguments[i + 1] {
+    switch i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : "" {
     case "reindex": a.reindex()
     case "restart-server": a.restartServer()
     case "restart-all": a.restartAll()
-    default: print("usage: QMDBar --do reindex|restart-server|restart-all"); exit(2)
+    default: print(usage); exit(2)
     }
-    RunLoop.main.run(until: Date() + 2)   // let launchctl return
     NSStatusBar.system.removeStatusItem(a.item)
     exit(0)
 }
