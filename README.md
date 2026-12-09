@@ -37,6 +37,7 @@ Restart the app after changing them.
 ```bash
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --print                 # print the menu as text
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # reindex | restart-server | restart-all
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --selftest              # check the status parser and the file watcher filter
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --help                  # all options
 ```
 

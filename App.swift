@@ -1,0 +1,261 @@
+import AppKit
+import ServiceManagement
+
+/// The menu bar icon's state. Precedence: server down > indexing > warning.
+enum Health { case ok, indexing, warning, down }
+
+/// State, refresh loop, watcher, server and actions. The icon and menu are in Menu.swift.
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let menu = NSMenu()
+    var snap = Snapshot()                     // latest probe result
+    var busy = false                          // a probe is running: don't start another
+    var fullPending = false                   // a full probe was asked for while busy: run it next
+    var menuOpen = false
+    var ticks = 0                             // 5 s timer ticks; every 12th runs a full probe
+    var started = false                       // the first probe is done and the launch pass has started
+
+    // Server: kept up while `serverEnabled`; a failed start is retried at most every 30 s.
+    var serverError: String?                  // last failed server command, shown in the menu
+    var lastStart = Date.distantPast
+
+    // Auto re-index
+    var stream: FSEventStreamRef?
+    var watched: [String] = []
+    var pending: DispatchWorkItem?
+    var pendingAt: Date?                      // when the scheduled pass will run
+    var lastChange: (path: String, time: Date)?
+    var indexing = false
+    var dirty = false                         // changes arrived during a pass: run another one after it
+    var lastIndex: (time: Date, exit: Int32)?
+
+    var health: Health {
+        if !snap.portOpen { return .down }
+        if indexing { return .indexing }
+        if !autoIndex || (lastIndex?.exit ?? 0) != 0 || snap.index.error != nil { return .warning }
+        return .ok
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        menu.delegate = self
+        menu.autoenablesItems = false
+        item.menu = menu
+        updateIcon()
+        refresh(full: true)
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.ticks += 1
+            self.refresh(full: self.ticks % 12 == 0)   // qmd status once a minute, the port check every 5 s
+        }
+        RunLoop.main.add(timer, forMode: .common)   // .common: keep ticking (and the countdown moving) while the menu is open
+    }
+
+    func refresh(full: Bool) {
+        guard !busy else { fullPending = fullPending || full; return }
+        busy = true
+        let previous = snap
+        DispatchQueue.global(qos: .utility).async {
+            let s = Probe.snapshot(full: full, previous: previous)
+            DispatchQueue.main.async {
+                self.snap = s
+                self.busy = false
+                if full && s.index.error == nil { self.watch(s.index.paths) }   // a failed status keeps the watcher
+                if !self.started {                    // first probe done: start what should run
+                    self.started = true
+                    if autoIndex { self.reindex() }   // catch up on changes made while we were not running
+                }
+                if serverEnabled && !s.portOpen && Date().timeIntervalSince(self.lastStart) > 30 {
+                    self.startServer()
+                }
+                self.updateIcon()
+                self.rebuildIfOpen()
+                if self.fullPending { self.fullPending = false; self.refresh(full: true) }
+            }
+        }
+    }
+
+    // MARK: Watcher
+
+    func watch(_ paths: [String]) {
+        guard paths != watched else { return }
+        if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); stream = nil }
+        watched = paths
+        guard !paths.isEmpty else { return }
+        var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                       retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
+            let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
+            let hits = (0..<min(count, changed.count)).filter { App.triggers(changed[$0], flags[$0], roots: app.watched) }
+            if let i = hits.last { app.changed(changed[i]) }
+        }
+        guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
+                                          FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 2,
+                                          FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents))
+        else { return }
+        FSEventStreamSetDispatchQueue(s, .main)
+        FSEventStreamStart(s)
+        stream = s
+    }
+
+    /// Does this FSEvents event change what qmd indexes? A content change (created, modified, renamed,
+    /// removed; not xattr/metadata-only, which iCloud and Spotlight do all the time) to a .md file, or to a
+    /// folder (a folder moved in, or deleted to the Trash, sends no events for its files), or a rescan after
+    /// dropped events. Never inside hidden folders (.git, .obsidian, .trash…).
+    /// shortcut: ignores each collection's glob pattern; a stray pass is a cheap no-op for qmd.
+    static func triggers(_ path: String, _ f: FSEventStreamEventFlags, roots: [String]) -> Bool {
+        let root = roots.first { path.hasPrefix($0) } ?? ""
+        guard !path.dropFirst(root.count).contains("/.") else { return false }
+        if f & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 { return true }
+        let content = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+            | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemModified)
+        guard f & content != 0 else { return false }
+        if f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0 { return true }
+        return f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) != 0 && path.lowercased().hasSuffix(".md")
+    }
+
+    func changed(_ path: String) {
+        lastChange = (path, Date())
+        schedule()
+    }
+
+    /// (Re)start the quiet window: the pass runs `settle` seconds after the last change.
+    func schedule() {
+        guard autoIndex else { return }
+        pending?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.reindex() }
+        pending = w
+        pendingAt = Date() + settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: w)
+        updateIcon()
+        rebuildIfOpen()
+    }
+
+    // MARK: Server
+
+    /// Run qmd server commands in order, stopping at the first failure; keep the error for the menu
+    /// (alert it unless `quiet`), then refresh to see the new server state.
+    func serverCommand(_ steps: [[String]], quiet: Bool = false) {
+        let work = { () -> String? in
+            for step in steps {
+                let r = Probe.qmd(step)
+                if r.status != 0 { return "qmd \(step.joined(separator: " ")): \(Probe.lastLine(r.out))" }
+            }
+            return nil
+        }
+        if Self.cli { print(work() ?? "ok"); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let err = work()
+            DispatchQueue.main.async {
+                self.serverError = err
+                if let err, !quiet { self.alert("qmd failed", err) }
+                for delay in [1.0, 4.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self.refresh(full: true) }
+                }
+            }
+        }
+    }
+
+    let startCommand = ["mcp", "--http", "--daemon", "--port", "\(port)"]
+
+    func startServer() {
+        lastStart = Date()
+        serverCommand([startCommand], quiet: true)
+    }
+
+    // MARK: Actions (menu items; `--do` calls the same methods)
+
+    @objc func reindex() {
+        pending?.cancel()
+        pendingAt = nil
+        if Self.cli { print("index done (exit \(Probe.indexPass())), log: \(indexLog)"); return }
+        guard !indexing else { dirty = true; return }
+        indexing = true
+        updateIcon()
+        rebuildIfOpen()
+        DispatchQueue.global(qos: .utility).async {
+            let status = Probe.indexPass()
+            DispatchQueue.main.async {
+                self.indexing = false
+                self.lastIndex = (Date(), status)
+                if self.dirty { self.dirty = false; self.reindex() }
+                else { self.updateIcon(); self.refresh(full: true) }
+            }
+        }
+    }
+
+    @objc func restartServer() {
+        serverEnabled = true
+        lastStart = Date()
+        serverCommand([["mcp", "stop"], startCommand])
+    }
+
+    @objc func restartAll() {
+        restartServer()
+        reindex()
+    }
+
+    @objc func toggleAutoIndex() {
+        autoIndex.toggle()
+        if autoIndex { reindex() } else { pending?.cancel(); pendingAt = nil }
+        updateIcon()
+    }
+
+    @objc func toggleServer() {
+        if serverEnabled {
+            let a = NSAlert()
+            a.messageText = "Stop the qmd server?"
+            a.informativeText = "MCP clients lose qmd search until you start it again."
+            a.addButton(withTitle: "Stop")
+            a.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            serverEnabled = false
+            serverCommand([["mcp", "stop"]])
+        } else {
+            serverEnabled = true
+            startServer()
+        }
+    }
+
+    @objc func setDelay(_ sender: NSMenuItem) {
+        guard let d = sender.representedObject as? Double else { return }
+        settle = d
+        if pendingAt != nil { schedule() }   // a waiting pass now uses the new delay
+    }
+
+    @objc func openFolder(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? String else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: p))
+    }
+
+    @objc func openIndexLog() { open(indexLog) }
+    @objc func openServerLog() { open(Probe.serverLog) }
+
+    func open(_ path: String) {
+        guard FileManager.default.fileExists(atPath: path) else { return alert("No log yet", path) }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch {
+            alert("Launch at Login failed", error.localizedDescription)
+        }
+    }
+
+    // MARK: CLI mode
+
+    static var cli = false                    // `--do`: run actions synchronously and print instead of alerting
+
+    func alert(_ title: String, _ text: String) {
+        if Self.cli { print("\(title): \(text)"); return }
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+}

@@ -8,24 +8,27 @@ A macOS menu bar app (AppKit, no SwiftUI) that runs qmd for the user: the MCP HT
 
 ## Build and check
 
-No Xcode project, no SwiftPM, no tests. Everything is in `main.swift`, compiled directly with `swiftc`.
+No Xcode project, no SwiftPM, no test target: `--selftest` holds the checks. The `*.swift` files at the root are compiled together, directly with `swiftc`; top-level code only in `main.swift`.
 
 ```bash
 ./build.sh   # builds build/QMD Bar.app, ad-hoc signs, kills the running QMDBar, replaces ~/Applications/QMD Bar.app and relaunches it
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --print                 # probe once, print the menu as text (the way to verify a change)
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # run an action: reindex|restart-server|restart-all
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --selftest              # check the qmd status parser and the watcher's event filter
 ```
 
-`build.sh` has side effects on the user's live install; `swiftc -O -swift-version 5 -o /tmp/x main.swift` is enough to check it compiles. `--do` really restarts the server / runs a pass. To test end to end without touching the real index, run the binary with `HOME=<scratch>` (qmd keeps its config and index under `$HOME`), a scratch `.zshrc` that puts qmd on PATH, and `-port 18181 -settleSeconds 3` (UserDefaults argument domain).
+`build.sh` has side effects on the user's live install; `swiftc -O -swift-version 5 -o /tmp/x *.swift && /tmp/x --selftest` is enough to check it compiles and parses. `--do` really restarts the server / runs a pass. To test end to end without touching the real index, run the binary with `HOME=<scratch>` (qmd keeps its config and index under `$HOME`), a scratch `.zshrc` that puts qmd on PATH, and `-port 18181 -settleSeconds 3` (UserDefaults argument domain).
 
-## Architecture (main.swift)
+## Architecture
+
+One file per job: `Settings.swift` (every UserDefaults key), `Probe.swift` (qmd calls and parsing, off the main thread), `App.swift` (state, refresh loop, watcher, server, actions), `Menu.swift` (`extension App`: icon and menu), `main.swift` (command line modes and launch).
 
 - **Probe.env**: the login shell's environment (`$SHELL -ilc env`), captured once; every qmd call runs with it via `/usr/bin/env qmd`. That is how a GUI app finds qmd/node installed through Homebrew, nvm or bun.
-- **Probe** (static, off the main thread): `nc -z` on the port, and `qmd status` regex-parsed into `IndexInfo` (`Total:`, `Vectors:`, `Size:`, `Updated:`, `  name (qmd://…)` + `Files:` lines, lines containing ` need `), plus `qmd collection show <name>` → `Path:` for the folders to watch. If qmd's output format changes, fix it here.
+- **Probe** (static, off the main thread): `nc -z` on the port, and `qmd status` regex-parsed into `IndexInfo` (`Total:`, `Vectors:`, `Size:`, `Updated:`, `  name (qmd://…)` + `Files:` lines, lines containing ` need `), plus `qmd collection show <name>` → `Path:` for the folders to watch. Parsing is the pure `Probe.parse` (fixture in `--selftest`): if qmd's output format changes, fix it there and update the fixture.
 - **Server**: qmd's own daemon (`qmd mcp --http --daemon --port P`, `qmd mcp stop`), so it outlives the app. While `serverEnabled`, a closed port triggers a start, at most every 30 s.
-- **Watcher**: an FSEvents stream on the collection folders (rebuilt when they change); a content change (created, modified, renamed, removed; not xattr/metadata-only) to a `.md` file outside hidden folders schedules a pass after `settleSeconds` of quiet. A pass (`Probe.indexPass`: `qmd update`, `qmd embed`) appends to `~/Library/Logs/QMD Bar/index.log`. Only one pass runs at a time; changes during a pass set `dirty` and run one more. One pass runs at launch.
-- **App**: 5 s timer does the port check; full `qmd status` runs every 12th tick, on menu open and after each pass. `busy` prevents overlapping refreshes (`fullPending` keeps a dropped full one). `health` (ok / indexing / warning / down) picks the SF Symbol; precedence: server down > indexing > warning. The menu is rebuilt from scratch (`build()`) on open and on each refresh while open.
-- Preferences live in UserDefaults: `port` (user setting), `settleSeconds` (Re-index Delay submenu, read live via the global `settle`), `serverEnabled`, `autoIndex` (menu toggles).
-- The `--print` / `--do` CLI paths at the bottom reuse the same `App`/`Probe` code (`App.cli` turns alerts into prints and runs actions synchronously), so keep menu logic in `build()` and actions as `@objc` methods so both paths stay in sync.
+- **Watcher**: an FSEvents stream on the collection folders (rebuilt when they change); `App.triggers` decides: a content change (created, modified, renamed, removed; not xattr/metadata-only) to a `.md` file or a folder (moved folders send no events for their files), or a rescan after dropped events, outside hidden folders, schedules a pass after `settleSeconds` of quiet. A pass (`Probe.indexPass`: `qmd update`, `qmd embed`) appends to `~/Library/Logs/QMD Bar/index.log`. Only one pass runs at a time; changes during a pass set `dirty` and run one more. One pass runs at launch.
+- **App**: 5 s timer does the port check (in `.common` run-loop mode, so it also ticks while the menu is open); full `qmd status` runs every 12th tick, on menu open and after each pass. A failed status leaves the watcher as it was. `busy` prevents overlapping refreshes (`fullPending` keeps a dropped full one). `health` (ok / indexing / warning / down) picks the SF Symbol; precedence: server down > indexing > warning. The menu is rebuilt from scratch (`build()`) on open and on each refresh while open (`rebuildIfOpen`), except while a submenu is open.
+- Preferences live in UserDefaults, all declared in `Settings.swift` as globals: `port` (user setting, read once), `settle` (key `settleSeconds`, Re-index Delay submenu, read live), `serverEnabled`, `autoIndex` (menu toggles). Add a new key there, not as a string elsewhere.
+- Server commands go through `serverCommand`, which records `serverError` for the menu. The `--print` / `--do` / `--selftest` CLI paths in `main.swift` reuse the same `App`/`Probe` code (`App.cli` turns alerts into prints and runs actions synchronously), so keep menu logic in `build()` and actions as `@objc` methods so both paths stay in sync.
 
 `Info.plist` sets `LSUIElement` (no Dock icon) and macOS 13 minimum (needed for `SMAppService` Launch at Login).

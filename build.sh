@@ -7,7 +7,7 @@ app="build/QMD Bar.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/Info.plist"
-swiftc -O -swift-version 5 -o "$app/Contents/MacOS/QMDBar" main.swift
+swiftc -O -swift-version 5 -o "$app/Contents/MacOS/QMDBar" *.swift
 codesign --force --sign - "$app"
 
 pkill -x QMDBar 2>/dev/null || true
