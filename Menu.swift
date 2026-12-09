@@ -107,7 +107,7 @@ extension App {
         i.indentationLevel = indent
         i.subtitle = sub
         i.image = icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-        // Status as a coloured dot in the title: text, because macOS 27 menus draw no item images.
+        // Icons show on macOS 14–26; macOS 27 menus draw no item images at all, so status is a coloured dot in the title: text.
         if let color {
             let t = NSMutableAttributedString(string: "●  ", attributes: [.foregroundColor: color, .font: NSFont.menuFont(ofSize: 10), .baselineOffset: 1])
             t.append(NSAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)]))
@@ -115,6 +115,14 @@ extension App {
         }
         (m ?? menu).addItem(i)
         return i
+    }
+
+    /// Option-key alternate of a file row `i` (just added): same title, reveals the file in Finder.
+    func addReveal(_ i: NSMenuItem) {
+        let r = add(i.title, #selector(revealPath(_:)), icon: "folder", sub: "Reveal in Finder", enabled: i.isEnabled)
+        r.representedObject = i.representedObject
+        r.isAlternate = true
+        r.keyEquivalentModifierMask = .option
     }
 
     func section(_ title: String) { menu.addItem(.sectionHeader(title: title)) }
@@ -128,6 +136,7 @@ extension App {
         if searchItem.view == nil {
             field.target = self
             field.action = #selector(search(_:))
+            field.delegate = self   // Return opens the top result
             field.frame = NSRect(x: 14, y: 4, width: 292, height: 22)
             field.autoresizingMask = .width
             pills.trackingMode = .selectAny
@@ -147,7 +156,9 @@ extension App {
             pills.segmentCount = names.count
             for (k, n) in names.enumerated() { pills.setLabel(n, forSegment: k) }
             pills.sizeToFit()
-            pills.setFrameOrigin(NSPoint(x: 14, y: 31))   // shortcut: one row, many collections overflow it
+            pills.setFrameOrigin(NSPoint(x: 14, y: 31))
+            // Many collections widen the menu to fit the pills; the field follows (autoresizingMask .width).
+            searchItem.view?.setFrameSize(NSSize(width: max(320, pills.frame.maxX + 14), height: 56))
         }
         let on = searchIn
         for (k, n) in names.enumerated() { pills.setSelected(on.contains(n), forSegment: k) }
@@ -163,16 +174,19 @@ extension App {
             let name = h.heading.map { $0 == file ? file : "\(file) · \($0)" } ?? file   // an H1 repeating the name adds nothing
             // The folder inside its collection ("Notes/Concepts"), or the collection's name for a file at its root.
             let dir = (rel as NSString).deletingLastPathComponent
-            let i = add(name, #selector(openPath(_:)), icon: "doc.text", sub: dir.isEmpty ? h.collection ?? "" : dir,
+            let snip = Probe.excerpt(h.snippet ?? "")   // the tooltip is slow to show in a menu
+            let i = add(name, #selector(openPath(_:)), icon: "doc.text",
+                        sub: [dir.isEmpty ? h.collection ?? "" : dir, snip].filter { !$0.isEmpty }.joined(separator: " — "),
                         enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
             i.representedObject = h.path
             i.toolTip = h.snippet
+            addReveal(i)
         }
 
         // Status
         section("Status")
         if s.serverUp {
-            add("Server running", dot: .systemGreen, sub: "http://localhost:\(port)/mcp")
+            add("Server running", #selector(copyServerURL), dot: .systemGreen, sub: "\(serverURL) · Click to copy")
         } else if !serverEnabled {
             add("Server stopped", dot: .systemRed)
         } else if let e = serverError {
@@ -189,49 +203,59 @@ extension App {
         } else if watched.isEmpty {
             add("No collection to watch", dot: .systemOrange)
         } else {
+            let folders = NSMenu()
+            if pending != nil {   // a row with a submenu ignores its action
+                add("Re-index Now", #selector(reindex), icon: "arrow.clockwise", to: folders)
+                folders.addItem(.separator())
+            }
+            for p in watched {
+                add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", to: folders).representedObject = p
+            }
             add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: .systemGreen,
-                sub: pending ?? "No change detected")
-        }
-        for p in watched {
-            add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", indent: 1).representedObject = p
+                sub: pending ?? "No change detected").submenu = folders
         }
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
             add("Low Power Mode", dot: .systemOrange, sub: "Embedding waits until it ends")
         }
-        if let last = lastIndex {
-            if last.exit == 0 {
-                add("Last index \(Self.shortTime(last.time))", dot: .systemGreen)
-            } else {
-                add("Last index failed", dot: .systemRed,
-                    sub: "\(Self.shortTime(last.time)) · exit \(last.exit)")
-            }
+        // One row: last pass · orphan count (nil: the status or the dry run failed, no count); worst colour wins.
+        let failed = (lastIndex?.exit ?? 0) != 0
+        let dirty = (ix.orphans ?? 0) > 0
+        let row = [lastIndex.map { failed ? "Last index failed" : "Last index \(Self.ago($0.time))" },
+                   ix.orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
+        let subs = [lastIndex.flatMap { failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
+                    dirty ? (indexing ? "Clean up after this pass" : "Click to re-index and clean up") : nil].compactMap { $0 }
+        if !row.isEmpty {
+            add(row.joined(separator: " · "), dirty ? #selector(cleanUp) : failed ? #selector(openIndexLog) : nil,
+                dot: failed ? .systemRed : dirty ? .systemYellow : .systemGreen,
+                sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
-        if let n = ix.orphans {   // nil: the status or the dry run failed, no count
-            let orphans = "\(n) orphan\(n == 1 ? "" : "s") in the index"
-            if n > 0 {
-                add(orphans, #selector(cleanUp), dot: .systemYellow,
-                    sub: indexing ? "Clean up after this pass" : "Click to re-index and clean up")
-            } else {
-                add(orphans, dot: .systemGreen)
-            }
-        }
         if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
 
         // Index
         section("Index")
         let totals = [ix.docs.map { "\($0) docs" }, ix.vectors.map { "\($0) vectors" }, ix.size].compactMap { $0 }
-        add(totals.isEmpty ? "No index" : totals.joined(separator: " · "), icon: "books.vertical",
-            sub: ix.collections.isEmpty ? nil : ix.collections.map { "\($0.name) \($0.files)" }.joined(separator: " · "))
-        // A change seen by the watcher is newer than qmd's "Updated:", which only moves after a pass.
-        if recent.isEmpty, let u = ix.updated { add("Updated \(u)", icon: "calendar") }
+        let counts = ([ix.updated.map { "Updated \($0)" }] + ix.collections.map { "\($0.name) \($0.files)" }).compactMap { $0 }
+        let collections = NSMenu()   // a collection's folder in Finder, with its own count and update time
+        for c in ix.collections {
+            let root = ix.roots[c.name]
+            add(c.name, #selector(openPath(_:)), icon: "folder",
+                sub: ["\(c.files) files", c.updated.map { "updated \($0)" }, c.pattern].compactMap { $0 }.joined(separator: " · "),
+                enabled: root != nil, to: collections).representedObject = root.map { Probe.folder($0, pattern: c.pattern) }
+        }
+        let indexRow = add(totals.isEmpty ? "No index" : totals.joined(separator: " · "), icon: "books.vertical",
+                           sub: counts.isEmpty ? nil : counts.joined(separator: " · "))
+        if !ix.collections.isEmpty { indexRow.submenu = collections }
 
         if !recent.isEmpty {
             section("Recent Changes")
             for c in recent {
-                add((c.path as NSString).lastPathComponent, #selector(openPath(_:)), icon: "doc.text",
-                    sub: Self.shortTime(c.time, seconds: true),
-                    enabled: FileManager.default.fileExists(atPath: c.path)).representedObject = c.path
+                let i = add((c.path as NSString).lastPathComponent, #selector(openPath(_:)), icon: "doc.text",
+                    sub: Self.ago(c.time),
+                    enabled: FileManager.default.fileExists(atPath: c.path))
+                i.representedObject = c.path
+                i.toolTip = Self.shortTime(c.time, seconds: true)
+                addReveal(i)
             }
         }
 
@@ -270,7 +294,8 @@ extension App {
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q", icon: "power", to: settings).target = NSApp
+        menu.addItem(.separator())
+        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q", icon: "power").target = NSApp
     }
 
     static func duration(_ s: Double) -> String {
@@ -278,6 +303,13 @@ extension App {
         f.unitsStyle = .short
         f.allowedUnits = [.hour, .minute, .second]
         return f.string(from: s) ?? "\(Int(s)) s"
+    }
+
+    static func ago(_ d: Date) -> String {
+        if Date().timeIntervalSince(d) < 60 { return "just now" }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f.localizedString(for: d, relativeTo: Date())
     }
 
     static func shortTime(_ d: Date, seconds: Bool = false) -> String {

@@ -6,7 +6,7 @@ import UserNotifications
 enum Health { case ok, indexing, warning, down }
 
 /// State, refresh loop, watcher, server and actions. The icon and menu are in Menu.swift.
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var snap = Snapshot()                     // latest probe result
@@ -237,6 +237,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         reindex()
     }
 
+    var serverURL: String { "http://localhost:\(port)/mcp" }
+
+    /// The "Server running" row.
+    @objc func copyServerURL() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(serverURL, forType: .string)
+    }
+
     @objc func restartServer() {
         serverEnabled = true
         lastStart = Date()
@@ -323,9 +331,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         }
     }
 
+    /// Return in the search field opens the top result and closes the menu; before results arrive it just searches.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        guard sel == #selector(NSResponder.insertNewline(_:)), let p = hits.first?.path,
+              FileManager.default.fileExists(atPath: p) else { return false }
+        NSWorkspace.shared.open(URL(fileURLWithPath: p))
+        menu.cancelTracking()
+        return true
+    }
+
     @objc func openPath(_ sender: NSMenuItem) {
         guard let p = sender.representedObject as? String else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: p))
+    }
+
+    @objc func revealPath(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? String else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
     }
 
     @objc func openIndexLog() { open(indexLog) }

@@ -60,7 +60,10 @@ if CommandLine.arguments.contains("--selftest") {
     check(ix.docs == 756 && ix.vectors == 1469, "docs/vectors: \(String(describing: ix.docs)) \(String(describing: ix.vectors))")
     check(ix.size == "20.2 MB" && ix.updated == "10m ago", "size/updated: \(String(describing: ix.size)) \(String(describing: ix.updated))")
     check(ix.notes == ["Metadata: 3 need extraction"], "notes: \(ix.notes)")
-    check(ix.collections.map { "\($0.name) \($0.files)" } == ["wiki 610", "ops 116"], "collections: \(ix.collections)")
+    check(ix.collections.map { "\($0.name) \($0.files) \($0.updated ?? "-") \($0.pattern ?? "-")" }
+          == ["wiki 610 10m ago Notes/**/*.md", "ops 116 43m ago -"], "collections: \(ix.collections)")
+    check(Probe.folder("/v", pattern: "Notes/**/*.md") == "/v/Notes" && Probe.folder("/v", pattern: "{Plan,Metadata}/**/*.md") == "/v"
+          && Probe.folder("/v", pattern: "*.md") == "/v" && Probe.folder("/v", pattern: nil) == "/v", "folder")
     let dry = "Dry run — no changes made.\n\nWould clear 7 cached API responses\nWould remove 3 orphaned embedding chunks\n"
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
@@ -88,6 +91,10 @@ if CommandLine.arguments.contains("--selftest") {
     let note = "---\ntags: x\n---\n# Note\ntext\n## Part A ##\n```sh\n# not a heading\n```\nmatch here"
     check(Probe.heading(in: note, at: 10) == "Part A", "heading: \(String(describing: Probe.heading(in: note, at: 10)))")
     check(Probe.heading(in: note, at: 2) == nil && Probe.heading(in: note, at: 4) == "Note", "heading: before the first one")
+    // A real /query snippet: hunk header, front matter rule, callout, list, wikilinks.
+    let snip = Probe.excerpt("8: @@ -7,4 @@ (6 before, 13 after)\n9: ---\n10: > [!note] Context\n11: \t- Basic  **matching**: see [[Graft Token|Graft token]] and [[Algorithms]]", max: 200)
+    check(snip == "Context Basic matching: see Graft token and Algorithms", "excerpt: \(snip.debugDescription)")
+    check(Probe.excerpt(String(repeating: "word ", count: 30)).count == 80 && Probe.excerpt("a b  ").hasSuffix("b"), "excerpt: cut")
     check(Probe.hits(#"{"error":"bad query"}"#, roots: [:]).error == "Search failed: bad query", "hits: error")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }

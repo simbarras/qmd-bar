@@ -8,7 +8,7 @@ struct IndexInfo {
     var size: String?
     var updated: String?
     var notes: [String] = []                  // "Metadata: 3 need extraction", …
-    var collections: [(name: String, files: Int)] = []
+    var collections: [(name: String, files: Int, updated: String?, pattern: String?)] = []
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
     var paths: [String] = []                  // collection folders, for the watcher
@@ -145,7 +145,7 @@ enum Probe {
         }
         var info = parse(r.out)
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`
-        for (name, _) in info.collections {
+        for name in info.collections.map(\.name) {
             let c = collection(qmd(["collection", "show", name]).out)
             info.roots[name] = c.root
             if c.included { info.included.append(name) }
@@ -177,15 +177,23 @@ enum Probe {
             info.notes.append(line.trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: #"\s*\(.*\)$"#, with: "", options: .regularExpression))
         }
-        // Collections:   "  wiki (qmd://wiki/)" … "    Files:    610 (updated …)"
-        var current: String?
+        // Collections:   "  wiki (qmd://wiki/)", "    Pattern:  Notes/**/*.md", "    Files:    610 (updated 10m ago)"
+        var current: String?, pattern: String?
         for line in out.split(separator: "\n").map(String.init) {
-            if let m = match(#"^  ([\w.-]+) \(qmd://"#, line) { current = m[1] }
-            else if let c = current, let m = match(#"^\s+Files:\s+(\d+)"#, line) {
-                info.collections.append((c, Int(m[1]) ?? 0)); current = nil
+            if let m = match(#"^  ([\w.-]+) \(qmd://"#, line) { current = m[1]; pattern = nil }
+            else if current != nil, let m = match(#"^\s+Pattern:\s+(.+)$"#, line) { pattern = m[1] }
+            else if let c = current, let m = match(#"^\s+Files:\s+(\d+)(?: \(updated (.+)\))?"#, line) {
+                info.collections.append((c, Int(m[1]) ?? 0, m[2].isEmpty ? nil : m[2], pattern)); current = nil
             }
         }
         return info
+    }
+
+    /// The folder a collection's pattern names before its first wildcard ("Notes/**/*.md" → root/Notes), else the root:
+    /// collections often share a root (checked by `--selftest`).
+    static func folder(_ root: String, pattern: String?) -> String {
+        let fixed = (pattern ?? "").split(separator: "/").dropLast().prefix { !$0.contains(where: "*?{[".contains) }
+        return ([root] + fixed.map(String.init)).joined(separator: "/")
     }
 
     /// Embedding chunks, records of deleted files and content hashes `qmd cleanup --dry-run` would remove
@@ -252,6 +260,20 @@ enum Probe {
                                       "--data-binary", String(decoding: body, as: UTF8.self), "http://localhost:\(port)/query"], env: nil)
         guard r.status == 0 else { return ([], "Search needs the server: \(lastLine(r.out))") }
         return hits(r.out, roots: roots)
+    }
+
+    /// A result's snippet as one short line: qmd's "N: " line numbers, "@@ … @@" header, `---` rules and the
+    /// Markdown marks that start a line dropped, links to their text, whitespace collapsed (checked by `--selftest`).
+    static func excerpt(_ snippet: String, max: Int = 80) -> String {
+        var s = snippet.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"^(?:\d+: )?\s*(?:(?:#{1,6}|[-*+>]|\[![a-z]+\])\s+)*"#, with: "", options: .regularExpression) }
+            .filter { !$0.hasPrefix("@@") && $0 != "---" }
+            .joined(separator: " ")
+        for (p, r) in [(#"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#, "$1"), (#"\*\*|`"#, ""), (#"\s+"#, " ")] {
+            s = s.replacingOccurrences(of: p, with: r, options: .regularExpression)
+        }
+        s = s.trimmingCharacters(in: .whitespaces)
+        return s.count > max ? s.prefix(max - 1).trimmingCharacters(in: .whitespaces) + "…" : s
     }
 
     /// The last Markdown heading at or above `line` (1-based), outside code blocks (checked by `--selftest`).
