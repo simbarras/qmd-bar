@@ -11,7 +11,8 @@ import ServiceManagement
 
 let prefs = UserDefaults.standard
 let port = prefs.integer(forKey: "port") > 0 ? prefs.integer(forKey: "port") : 8181
-let settle = prefs.double(forKey: "settleSeconds") > 0 ? prefs.double(forKey: "settleSeconds") : 60
+var settle: Double { prefs.double(forKey: "settleSeconds") > 0 ? prefs.double(forKey: "settleSeconds") : 30 }
+let delays: [Double] = [10, 30, 60, 120, 300, 600]   // choices in the Re-index Delay menu
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"
 
@@ -192,6 +193,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var stream: FSEventStreamRef?
     var watched: [String] = []
     var pending: DispatchWorkItem?
+    var pendingAt: Date?                      // when the scheduled pass will run
+    var lastChange: (path: String, time: Date)?
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
     var lastIndex: (time: Date, exit: Int32)?
@@ -249,10 +252,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !paths.isEmpty else { return }
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
             let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
-            if changed.contains(where: app.relevant) { app.changed() }
+            // Only content changes to files: iCloud and Spotlight touch xattrs/metadata of .md files all the time.
+            let content = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemModified)
+            let file = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile)
+            let hits = (0..<min(count, changed.count)).filter {
+                flags[$0] & file != 0 && flags[$0] & content != 0 && app.relevant(changed[$0])
+            }
+            if let i = hits.last { app.changed(changed[i]) }
         }
         guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 2,
@@ -271,12 +281,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return !path.dropFirst(root.count).contains("/.")
     }
 
-    func changed() {
+    func changed(_ path: String) {
+        lastChange = (path, Date())
+        schedule()
+    }
+
+    /// (Re)start the quiet window: the pass runs `settle` seconds after the last change.
+    func schedule() {
         guard autoIndex else { return }
         pending?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.reindex() }
         pending = w
+        pendingAt = Date() + settle
         DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: w)
+        updateIcon()
+        if menuOpen { build() }
+    }
+
+    static func duration(_ s: Double) -> String {
+        let f = DateComponentsFormatter()
+        f.unitsStyle = .short
+        f.allowedUnits = [.hour, .minute, .second]
+        return f.string(from: s) ?? "\(Int(s)) s"
     }
 
     // MARK: Icon
@@ -290,11 +316,31 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .down: return ("exclamationmark.triangle", "qmd: server down")
             }
         }()
-        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        let waiting = health == .ok && pendingAt != nil   // a change was seen, its pass is counting down
+        let img = waiting ? Self.pendingIcon : NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
         img?.isTemplate = true
+        img?.accessibilityDescription = tip
         item.button?.image = img
-        item.button?.toolTip = tip
+        item.button?.toolTip = waiting ? "qmd: change detected, re-index soon" : tip
     }
+
+    /// A page with a reload badge, shown while a re-index is scheduled: no single SF Symbol draws both.
+    static let pendingIcon: NSImage? = {
+        guard let doc = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)),
+              let badge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 8, weight: .bold)) else { return nil }
+        let size = NSSize(width: doc.size.width + 4, height: doc.size.height)
+        return NSImage(size: size, flipped: false) { _ in
+            doc.draw(in: NSRect(origin: .zero, size: doc.size))
+            let r = NSRect(x: size.width - badge.size.width, y: 0, width: badge.size.width, height: badge.size.height)
+            NSGraphicsContext.current?.compositingOperation = .destinationOut   // clear a halo so the badge reads
+            NSBezierPath(ovalIn: r.insetBy(dx: -1.5, dy: -1.5)).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            badge.draw(in: r)
+            return true
+        }
+    }()
 
     // MARK: Menu
 
@@ -354,6 +400,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : ("Auto re-index: watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", .systemGreen)
         add(watcher.0, dot: watcher.1)
 
+        if autoIndex, !indexing {
+            add(pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
+                ?? "Re-index \(Self.duration(settle)) after the last change", indent: 1)
+        }
+        if let c = lastChange {
+            add("Last change: \((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", indent: 1)
+        }
+        for p in watched {
+            add((p as NSString).abbreviatingWithTildeInPath, #selector(openFolder(_:)), indent: 1).representedObject = p
+        }
+
         if let last = lastIndex {
             let ok = last.exit == 0
             add("Last index: \(Self.shortTime(last.time))" + (ok ? "" : " · failed (exit \(last.exit))"),
@@ -375,6 +432,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Restart All", #selector(restartAll))
         add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex))
         add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer))
+        let delayMenu = NSMenu()
+        for d in delays {
+            let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
+            i.representedObject = d
+            i.state = d == settle ? .on : .off
+        }
+        add("Re-index Delay: \(Self.duration(settle))").submenu = delayMenu
 
         menu.addItem(.separator())
         add("Open Index Log", #selector(openIndexLog))
@@ -386,9 +450,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q").target = NSApp
     }
 
-    static func shortTime(_ d: Date) -> String {
+    static func shortTime(_ d: Date, seconds: Bool = false) -> String {
         let f = DateFormatter()
-        f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "EEE d MMM, HH:mm"
+        f.dateFormat = (Calendar.current.isDateInToday(d) ? "" : "EEE d MMM, ") + (seconds ? "HH:mm:ss" : "HH:mm")
         return f.string(from: d)
     }
 
@@ -425,6 +489,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func reindex() {
         pending?.cancel()
+        pendingAt = nil
         if Self.cli { print("index done (exit \(Probe.indexPass())), log: \(indexLog)"); return }
         guard !indexing else { dirty = true; return }
         indexing = true
@@ -454,7 +519,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleAutoIndex() {
         autoIndex.toggle()
-        if autoIndex { reindex() } else { pending?.cancel() }
+        if autoIndex { reindex() } else { pending?.cancel(); pendingAt = nil }
         updateIcon()
     }
 
@@ -473,6 +538,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             serverEnabled = true
             startServer()
         }
+    }
+
+    @objc func setDelay(_ sender: NSMenuItem) {
+        guard let d = sender.representedObject as? Double else { return }
+        prefs.set(d, forKey: "settleSeconds")
+        if pendingAt != nil { schedule() }   // a waiting pass now uses the new delay
+    }
+
+    @objc func openFolder(_ sender: NSMenuItem) {
+        guard let p = sender.representedObject as? String else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: p))
     }
 
     @objc func openIndexLog() { open(indexLog) }
@@ -515,7 +591,7 @@ let usage = """
       --help, -h              show this help
 
     settings: defaults write com.simbarras.qmd-bar port -int <port>          (default 8181)
-              defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 60)
+              defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 30, also in the menu)
     """
 
 if CommandLine.arguments.contains("--help") || CommandLine.arguments.contains("-h") {
