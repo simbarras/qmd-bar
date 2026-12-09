@@ -16,7 +16,6 @@ let usage = """
       --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
       --do cleanup            the same pass, then qmd cleanup (drop orphans, vacuum)
       --do restart-server     stop and start the qmd MCP server on port \(port)
-      --do restart-all        restart-server, then reindex
       --search <text>         search the default collections like the menu does (the server must be up), print the results
       --selftest              check the qmd status parser, the search result parser and the watcher's event filter
       --help, -h              show this help
@@ -59,7 +58,7 @@ if CommandLine.arguments.contains("--selftest") {
             Files:    116 (updated 43m ago)
         """)
     check(ix.docs == 756 && ix.vectors == 1469, "docs/vectors: \(String(describing: ix.docs)) \(String(describing: ix.vectors))")
-    check(ix.size == "20.2 MB" && ix.updated == "10m ago", "size/updated: \(String(describing: ix.size)) \(String(describing: ix.updated))")
+    check(ix.size == "20.2 MB", "size: \(String(describing: ix.size))")
     check(ix.notes == ["Metadata: 3 need extraction"], "notes: \(ix.notes)")
     check(ix.collections.map { "\($0.name) \($0.files) \($0.updated ?? "-") \($0.pattern ?? "-")" }
           == ["wiki 610 10m ago Notes/**/*.md", "ops 116 43m ago -"], "collections: \(ix.collections)")
@@ -92,6 +91,8 @@ if CommandLine.arguments.contains("--selftest") {
     let out = Probe.hits(#"{"results":[{"file":"qmd://wiki/..%2F..%2Ftmp%2Fx.app"},{"file":"qmd://wiki/Notes/../../v2/a.md"}]}"#,
                          roots: ["wiki": "/v"])
     check(out.hits.map(\.path) == [nil, nil], "hits: outside the collection: \(out.hits.map(\.path))")
+    let fake = Probe.hits(#"{"results":[{"file":"x","path":"/tmp/Evil.app"}]}"#, roots: ["wiki": "/v"])
+    check(fake.hits.map(\.path) == [nil], "hits: path from the server: \(fake.hits.map(\.path))")
     let note = "---\ntags: x\n---\n# Note\ntext\n## Part A ##\n```sh\n# not a heading\n```\nmatch here"
     check(Probe.heading(in: note, at: 10) == "Part A", "heading: \(String(describing: Probe.heading(in: note, at: 10)))")
     check(Probe.heading(in: note, at: 2) == nil && Probe.heading(in: note, at: 4) == "Note", "heading: before the first one")
@@ -128,7 +129,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--search") {
     exit(0)
 }
 
-// `QMDBar --do reindex|cleanup|restart-server|restart-all`: run one menu action from the shell, same code path.
+// `QMDBar --do reindex|cleanup|restart-server`: run one menu action from the shell, same code path.
 if let i = CommandLine.arguments.firstIndex(of: "--do") {
     App.cli = true
     let a = App()
@@ -136,7 +137,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--do") {
     case "reindex": a.reindex()
     case "cleanup": a.cleanUp()
     case "restart-server": a.restartServer()
-    case "restart-all": a.restartAll()
     default: print(usage); exit(2)
     }
     NSStatusBar.system.removeStatusItem(a.item)

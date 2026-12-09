@@ -13,7 +13,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var busy = false                          // a probe is running: don't start another
     var fullPending = false                   // a full probe was asked for while busy: run it next
     var menuOpen = false
-    var ticks = 0                             // 5 s timer ticks; every 12th runs a full probe
+    var ticks = 0                             // 5 s timer ticks; every 12th checks /health, every 120th runs a full probe
     var started = false                       // the first probe is done and the launch pass has started
 
     // Server: kept up while `serverEnabled`; a failed start is retried at most every 30 s.
@@ -28,7 +28,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var recent: [(path: String, time: Date)] = []   // the latest changed paths, newest first
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
-    var cleanupNext = false                   // the next pass ends with `qmd cleanup` (the orphans row)
+    var cleanupNext = false                   // the next pass ends with `qmd cleanup` (Re-index and Clean Up, Last index row)
     var lastIndex: (time: Date, exit: Int32, secs: Double)?
     var orphans: Int?                         // what `qmd cleanup` would remove, counted after each pass; nil: not yet, or the dry run failed
     var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
@@ -193,9 +193,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     let startCommand = ["mcp", "--http", "--daemon", "--port", "\(port)"]
 
+    // Stops first: a hung server (port open, /health failing) makes qmd refuse to start; `qmd mcp stop` exits 0 when none runs.
     func startServer() {
         lastStart = Date()
-        serverCommand([startCommand], quiet: true)
+        serverCommand([["mcp", "stop"], startCommand], quiet: true)
     }
 
     // MARK: Actions (menu items; `--do` calls the same methods)
@@ -242,7 +243,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         }
     }
 
-    /// The orphans row: a re-index pass that ends with `qmd cleanup`.
+    /// Re-index and Clean Up (the Last index row's submenu): a re-index pass that ends with `qmd cleanup`.
     @objc func cleanUp() {
         cleanupNext = true
         reindex()
@@ -250,7 +251,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     var serverURL: String { "http://localhost:\(port)/mcp" }
 
-    /// The "Server running" row.
+    /// Copy URL (the server row's submenu).
     @objc func copyServerURL() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(serverURL, forType: .string)
@@ -260,11 +261,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         serverEnabled = true
         lastStart = Date()
         serverCommand([["mcp", "stop"], startCommand])
-    }
-
-    @objc func restartAll() {
-        restartServer()
-        reindex()
     }
 
     @objc func toggleAutoIndex() {
@@ -341,7 +337,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         let cols = searchIn
         if !query.isEmpty && cols.isEmpty && !snap.index.collections.isEmpty { searchError = "Tick a collection to search" }
         searching = !query.isEmpty && searchError == nil
-        rebuildIfOpen()
+        rebuildIfOpen(force: true)
         guard searching else { return }
         let q = query, roots = snap.index.roots, rr = rerank
         DispatchQueue.global(qos: .userInitiated).async {
@@ -349,11 +345,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             let r = Probe.search(q, in: cols, rerank: rr, roots: roots)
             let secs = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
-                guard q == self.query else { return }   // a newer search replaced this one
+                guard q == self.query && cols == self.searchIn && rr == self.rerank else { return }   // a newer search replaced this one
                 self.searching = false
                 self.searchTime = secs
                 (self.hits, self.searchError) = r
-                self.rebuildIfOpen()
+                self.rebuildIfOpen(force: true)
             }
         }
     }

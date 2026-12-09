@@ -92,9 +92,9 @@ extension App {
 
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
-    /// Rebuild the open menu, unless a submenu is open: removing its item would close it under the cursor.
-    func rebuildIfOpen() {
-        if menuOpen && menu.highlightedItem?.submenu == nil { build() }
+    /// Rebuild the open menu, unless an item is highlighted (`force` aside): a rebuild drops the highlight and closes an open submenu.
+    func rebuildIfOpen(force: Bool = false) {
+        if menuOpen && (force || menu.highlightedItem == nil) { build() }
     }
 
     @discardableResult
@@ -173,7 +173,7 @@ extension App {
         field.placeholderString = on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")
         if searchItem.menu == nil { menu.addItem(searchItem) }
         if searching { add("Searching…", icon: "ellipsis.circle", enabled: false) }
-        if let e = searchError { add(e, dot: .systemRed) }
+        if let e = searchError { add(e, dot: .systemRed, enabled: false) }
         if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", icon: "questionmark.circle", enabled: false) }
         if !hits.isEmpty { section("Results" + (searchTime.map { " · " + Self.secs($0) } ?? "")) }
         for h in hits {
@@ -191,37 +191,45 @@ extension App {
             addReveal(i)
         }
 
-        // Status
+        // Status: each row's submenu holds the actions for what it shows (a row with a submenu ignores its own action).
         section("Status")
-        if s.serverUp {
-            add("Server running", #selector(copyServerURL), dot: .systemGreen, sub: "\(serverURL) · Click to copy")
-        } else if !serverEnabled {
-            add("Server stopped", dot: .systemRed)
-        } else if let e = serverError {
-            add("Server down", dot: .systemRed, sub: e)
-        } else {
-            add("Server starting…", dot: .systemOrange)
-        }
+        let server = NSMenu()
+        add("Copy URL", #selector(copyServerURL), icon: "doc.on.doc", to: server)
+        add("Restart Server", #selector(restartServer), icon: "arrow.counterclockwise", to: server)
+        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), icon: serverEnabled ? "stop.circle" : "play.circle", to: server)
+        server.addItem(.separator())
+        add("Open Server Log", #selector(openServerLog), icon: "terminal", to: server)
+        let serverRow: NSMenuItem
+        if s.serverUp { serverRow = add("Server running", dot: .systemGreen, sub: serverURL) }
+        else if !serverEnabled { serverRow = add("Server stopped", dot: .systemRed) }
+        else if let e = serverError { serverRow = add("Server down", dot: .systemRed, sub: e) }
+        else { serverRow = add("Server starting…", dot: .systemOrange) }
+        serverRow.submenu = server
 
         let pending = pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
-        if !autoIndex {
-            add("Auto re-index paused", dot: .systemOrange)
-        } else if watched.isEmpty {
-            add("No collection to watch", dot: .systemOrange)
-        } else {
-            let folders = NSMenu()
-            if pending != nil {   // a row with a submenu ignores its action
-                add("Re-index Now", #selector(reindex), icon: "arrow.clockwise", to: folders)
-                folders.addItem(.separator())
-            }
-            for p in watched {
-                add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", to: folders).representedObject = p
-            }
-            add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: pending == nil ? .systemGreen : .systemBlue,
-                sub: pending ?? "No change detected").submenu = folders
+        let watching = NSMenu()
+        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), icon: autoIndex ? "pause.circle" : "play.circle", to: watching)
+        let delayMenu = NSMenu()
+        for d in delays {
+            let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
+            i.representedObject = d
+            i.state = d == settle ? .on : .off
         }
+        add("Re-index Delay: \(Self.duration(settle))", icon: "timer", to: watching).submenu = delayMenu
+        if !watched.isEmpty { watching.addItem(.separator()) }
+        for p in watched {
+            add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", to: watching).representedObject = p
+        }
+        let watchRow: NSMenuItem
+        if !autoIndex { watchRow = add("Auto re-index paused", dot: .systemOrange) }
+        else if watched.isEmpty { watchRow = add("No collection to watch", dot: .systemOrange) }
+        else {
+            watchRow = add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: pending == nil ? .systemGreen : .systemBlue,
+                           sub: pending ?? "No change detected")
+        }
+        watchRow.submenu = watching
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
-            add("Low Power Mode", dot: .systemOrange, sub: "Embedding waits until it ends")
+            add("Low Power Mode", dot: .systemOrange, sub: "Embedding waits until it ends", enabled: false)
         }
         // One row: last pass · orphan count (nil: no pass yet, or the dry run failed); worst colour wins.
         let failed = (lastIndex?.exit ?? 0) != 0
@@ -229,20 +237,26 @@ extension App {
                    orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
         let subs = [indexing ? progressText : nil,
                     lastIndex.flatMap { !indexing && failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
-                    indexing ? nil : lastIndex.map { "Took \(Self.secs($0.secs))" },
-                    indexing ? "Clean up after this pass" : "Click to re-index and clean up"].compactMap { $0 }
+                    indexing ? nil : lastIndex.map { "Took \(Self.secs($0.secs))" }].compactMap { $0 }
         if !row.isEmpty {
-            add(row.joined(separator: " · "), #selector(cleanUp),
-                dot: indexing ? .systemBlue : failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
-                sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
+            let pass = NSMenu()
+            add("Re-index Now", #selector(reindex), key: "r", icon: "arrow.clockwise", to: pass)
+            add(indexing ? "Clean Up After This Pass" : "Re-index and Clean Up", #selector(cleanUp), icon: "trash", to: pass)
+            pass.addItem(.separator())
+            add("Open Index Log", #selector(openIndexLog), icon: "doc.plaintext", to: pass)
+            let i = add(row.joined(separator: " · "),
+                        dot: indexing ? .systemBlue : failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
+                        sub: subs.isEmpty ? nil : subs.joined(separator: " · "))
+            i.toolTip = lastIndex.map { Self.shortTime($0.time) }
+            i.submenu = pass
         }
-        for n in ix.notes { add(n, dot: .systemYellow) }
-        if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
+        for n in ix.notes { add(n, #selector(reindex), dot: .systemYellow, sub: "Click to re-index") }
+        if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e, enabled: false) }
 
         // Index
         section("Index")
         let totals = [ix.docs.map { "\($0) docs" }, ix.vectors.map { "\($0) vectors" }, ix.size].compactMap { $0 }
-        let counts = ([ix.updated.map { "Updated \($0)" }] + ix.collections.map { "\($0.name) \($0.files)" }).compactMap { $0 }
+        let counts = ix.collections.map { "\($0.name) \($0.files)" }
         let collections = NSMenu()   // a collection's folder in Finder, with its own count and update time
         for c in ix.collections {
             let root = ix.roots[c.name]
@@ -266,27 +280,10 @@ extension App {
             }
         }
 
-        // Actions and Settings submenus; the status above stays in the top-level menu.
+        // Settings submenu: search defaults and login; the actions live in the status rows' submenus.
         menu.addItem(.separator())
-        let actions = NSMenu()
-        add("Actions", icon: "bolt").submenu = actions
-        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", icon: "arrow.clockwise", enabled: !indexing, to: actions)
-        add("Restart Server", #selector(restartServer), icon: "arrow.counterclockwise", to: actions)
-        add("Restart All", #selector(restartAll), icon: "arrow.triangle.2.circlepath", to: actions)
-        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), icon: autoIndex ? "pause.circle" : "play.circle", to: actions)
-        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), icon: serverEnabled ? "stop.circle" : "play.circle", to: actions)
-        let delayMenu = NSMenu()
-        for d in delays {
-            let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
-            i.representedObject = d
-            i.state = d == settle ? .on : .off
-        }
-        add("Re-index Delay: \(Self.duration(settle))", icon: "timer", to: actions).submenu = delayMenu
-
         let settings = NSMenu()
         add("Settings", icon: "gearshape").submenu = settings
-        add("Open Index Log", #selector(openIndexLog), icon: "doc.plaintext", to: settings)
-        add("Open Server Log", #selector(openServerLog), icon: "terminal", to: settings)
         let defaultMenu = NSMenu()
         add("qmd's Default (\(ix.included.joined(separator: ", ")))", #selector(setDefaultCollection(_:)), to: defaultMenu)
             .state = defaultCollections == nil ? .on : .off

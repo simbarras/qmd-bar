@@ -6,7 +6,6 @@ struct IndexInfo {
     var docs: Int?
     var vectors: Int?
     var size: String?
-    var updated: String?
     var notes: [String] = []                  // "Metadata: 3 need extraction", …
     var collections: [(name: String, files: Int, updated: String?, pattern: String?)] = []
     var roots: [String: String] = [:]         // collection name → folder, to open search results
@@ -15,12 +14,12 @@ struct IndexInfo {
     var error: String?
 }
 
-/// A search result as the server's `/query` returns it; `path` (on disk) is filled from the collection roots.
 extension IndexInfo {
     /// The collections a search starts with: the Default Search setting, else qmd's own default ones.
     var searchDefault: [String] { collections.map(\.name).filter((defaultCollections ?? included).contains) }
 }
 
+/// A search result as the server's `/query` returns it; `path` (on disk) is filled from the collection roots.
 struct Hit: Decodable {
     let file: String                          // qmd://wiki/Notes/A%20note.md
     let title: String?
@@ -30,6 +29,7 @@ struct Hit: Decodable {
     var rel: String?                          // "Notes/A note.md": the path inside the collection, decoded
     var path: String?                         // on disk, only inside the collection's folder
     var heading: String?                      // the section the match is in, read from the file
+    private enum CodingKeys: String, CodingKey { case file, title, snippet, line }  // never take path & co from the port
 }
 
 struct Snapshot {
@@ -172,9 +172,11 @@ enum Probe {
             return info
         }
         var info = parse(r.out)
-        // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`
+        // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`; a failure sets error, so the watcher keeps its folders
         for name in info.collections.map(\.name) {
-            let c = collection(qmd(["collection", "show", name]).out)
+            let r = qmd(["collection", "show", name])
+            if r.status != 0 { info.error = "qmd collection show \(name): \(lastLine(r.out))" }
+            let c = collection(r.out)
             info.roots[name] = c.root
             if c.included { info.included.append(name) }
         }
@@ -201,7 +203,6 @@ enum Probe {
         info.docs = match(#"Total:\s+(\d+)"#, out).flatMap { Int($0[1]) }
         info.vectors = match(#"Vectors:\s+(\d+)"#, out).flatMap { Int($0[1]) }
         info.size = match(#"^Size:\s+(.+)$"#, out)?[1]
-        info.updated = match(#"^\s+Updated:\s+(.+)$"#, out)?[1]
         // Anything before the Collections block that asks for work ("3 need extraction", "12 need embedding", …);
         // not after it, where the user's own context descriptions live.
         let head = out.components(separatedBy: "\nCollections").first ?? out
@@ -237,9 +238,10 @@ enum Probe {
     static func snapshot(full: Bool, health: Bool = false, previous: Snapshot) -> Snapshot {
         var s = previous
         // The port is open, and on a full or health probe qmd's /health answers: not another program on the port, not a
-        // hung server. /health adds a line to qmd's mcp.log, so once a minute (and after each server command), not every 5 s.
+        // hung server. /health adds a line to qmd's mcp.log, so every tick only while down (a slow start is seen at once),
+        // else once a minute (and after each server command).
         let open = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
-        s.serverUp = open && (full || health ? run("/usr/bin/curl", ["-sf", "--max-time", "2", "http://localhost:\(port)/health"], env: nil).status == 0
+        s.serverUp = open && (full || health || !previous.serverUp ? run("/usr/bin/curl", ["-sf", "--max-time", "2", "http://localhost:\(port)/health"], env: nil).status == 0
                                    : previous.serverUp)
         if full { s.index = indexInfo() }
         return s
