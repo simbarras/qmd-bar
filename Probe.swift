@@ -204,7 +204,8 @@ enum Probe {
         }
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         var r: Output = (0, "")
-        for step in lowPower ? [["update"]] : [["update"], ["embed"]] {
+        // cleanup last: drop removed docs and orphans, then vacuum what update and embed left.
+        for step in [["update"]] + (lowPower ? [] : [["embed"]]) + [["cleanup"]] {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
             r = qmd(step, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")

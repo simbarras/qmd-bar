@@ -33,6 +33,7 @@ extension App {
         img?.isTemplate = true
         item.button?.image = img
         item.button?.setAccessibilityLabel(tip)
+        item.button?.contentTintColor = [.indexing: NSColor.systemBlue, .warning: .systemOrange, .down: .systemRed][health]
         item.button?.title = progress.map { " \($0.percent)%" } ?? ""
         item.button?.toolTip = waiting ? "qmd: change detected, re-index soon" : progress != nil ? "qmd: \(progressText)" : tip
     }
@@ -97,24 +98,26 @@ extension App {
         if menuOpen && menu.highlightedItem?.submenu == nil { build() }
     }
 
-    func dot(_ color: NSColor) -> NSImage? {
-        let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
-            .applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(cfg)
-    }
-
     @discardableResult
-    func add(_ title: String, _ action: Selector? = nil, key: String = "", dot color: NSColor? = nil,
-             enabled: Bool = true, indent: Int = 0, to m: NSMenu? = nil) -> NSMenuItem {
+    func add(_ title: String, _ action: Selector? = nil, key: String = "", icon: String? = nil, dot color: NSColor? = nil,
+             sub: String? = nil, enabled: Bool = true, indent: Int = 0, to m: NSMenu? = nil) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
         i.target = self
         i.isEnabled = enabled
         i.indentationLevel = indent
-        if let color { i.image = dot(color) }
+        i.subtitle = sub
+        i.image = icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        // Status as a coloured dot in the title: text, because macOS 27 menus draw no item images.
+        if let color {
+            let t = NSMutableAttributedString(string: "●  ", attributes: [.foregroundColor: color, .font: NSFont.menuFont(ofSize: 10), .baselineOffset: 1])
+            t.append(NSAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)]))
+            i.attributedTitle = t
+        }
         (m ?? menu).addItem(i)
         return i
     }
+
+    func section(_ title: String) { menu.addItem(.sectionHeader(title: title)) }
 
     func build() {
         for i in menu.items where i !== searchItem { menu.removeItem(i) }   // the field keeps focus and text
@@ -127,122 +130,124 @@ extension App {
             field.action = #selector(search(_:))
             field.frame = NSRect(x: 14, y: 4, width: 292, height: 22)
             field.autoresizingMask = .width
-            boxes.frame = NSRect(x: 14, y: 30, width: 292, height: 20)   // shortcut: one row, many collections overflow it
-            boxes.autoresizingMask = .width
-            let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 54))
+            pills.trackingMode = .selectAny
+            pills.controlSize = .small
+            pills.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            pills.target = self
+            pills.action = #selector(tick(_:))
+            let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 56))
             v.autoresizingMask = .width
-            v.addSubview(boxes)
+            v.addSubview(pills)
             v.addSubview(field)
             searchItem.view = v
         }
-        // Checkboxes, not menu items: clicking a menu item would close the menu. Rebuilt only when collections change.
+        // A control, not menu items: clicking a menu item would close the menu. Rebuilt only when collections change.
         let names = ix.collections.map(\.name)
-        if boxes.arrangedSubviews.compactMap({ ($0 as? NSButton)?.title }) != names {
-            boxes.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            for n in names { boxes.addArrangedSubview(NSButton(checkboxWithTitle: n, target: self, action: #selector(tick(_:)))) }
+        if (0..<pills.segmentCount).compactMap(pills.label) != names {
+            pills.segmentCount = names.count
+            for (k, n) in names.enumerated() { pills.setLabel(n, forSegment: k) }
+            pills.sizeToFit()
+            pills.setFrameOrigin(NSPoint(x: 14, y: 31))   // shortcut: one row, many collections overflow it
         }
         let on = searchIn
-        for case let b as NSButton in boxes.arrangedSubviews { b.state = on.contains(b.title) ? .on : .off }
+        for (k, n) in names.enumerated() { pills.setSelected(on.contains(n), forSegment: k) }
         field.placeholderString = on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")
         if searchItem.menu == nil { menu.addItem(searchItem) }
-        if searching { add("Searching…", enabled: false) }
+        if searching { add("Searching…", icon: "ellipsis.circle", enabled: false) }
         if let e = searchError { add(e, dot: .systemRed) }
-        if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", enabled: false) }
+        if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", icon: "questionmark.circle", enabled: false) }
+        if !hits.isEmpty { section("Results") }
         for h in hits {
             let loc = (h.file.replacingOccurrences(of: "qmd://", with: "")).removingPercentEncoding ?? h.file
             let file = ((loc as NSString).lastPathComponent as NSString).deletingPathExtension
             let name = h.heading.map { $0 == file ? file : "\(file) · \($0)" } ?? file   // an H1 repeating the name adds nothing
-            let i = add(name, #selector(openPath(_:)), enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
-            i.representedObject = h.path
-            i.toolTip = h.snippet
-            let t = NSMutableAttributedString(string: name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
             // The folder inside its collection ("Notes/Concepts"), or the collection's name for a file at its root.
             let parts = loc.split(separator: "/", maxSplits: 1).map(String.init)
             let dir = parts.count == 2 ? (parts[1] as NSString).deletingLastPathComponent : ""
-            t.append(NSAttributedString(string: "\n" + (dir.isEmpty ? parts[0] : dir), attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                                                                         .foregroundColor: NSColor.secondaryLabelColor]))
-            i.attributedTitle = t
+            let i = add(name, #selector(openPath(_:)), icon: "doc.text", sub: dir.isEmpty ? parts[0] : dir,
+                        enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
+            i.representedObject = h.path
+            i.toolTip = h.snippet
         }
-        menu.addItem(.separator())
 
-        // Header
-        let header = NSMenuItem()
-        var title = "qmd"
-        if let d = ix.docs { title += "  ·  \(d) docs" }
-        if let v = ix.vectors { title += "  ·  \(v) vectors" }
-        if let z = ix.size { title += "  ·  \(z)" }
-        header.attributedTitle = NSAttributedString(string: title,
-            attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-        header.isEnabled = false
-        menu.addItem(header)
+        // Status
+        section("Status")
+        if s.portOpen {
+            add("Server running", dot: .systemGreen, sub: "http://localhost:\(port)/mcp")
+        } else if !serverEnabled {
+            add("Server stopped", dot: .systemRed)
+        } else if let e = serverError {
+            add("Server down", dot: .systemRed, sub: e)
+        } else {
+            add("Server starting…", dot: .systemOrange)
+        }
 
-        // Services
-        let server: (title: String, color: NSColor) =
-            s.portOpen ? ("Server: up on http://localhost:\(port)/mcp", .systemGreen)
-            : !serverEnabled ? ("Server: stopped", .systemRed)
-            : serverError.map { ("Server: down · \($0)", .systemRed) } ?? ("Server: starting…", .systemOrange)
-        add(server.title, dot: server.color)
-
-        let watcher: (title: String, color: NSColor) =
-            indexing ? ("Auto re-index: \(progressText)", .systemBlue)
-            : !autoIndex ? ("Auto re-index: paused", .systemOrange)
-            : watched.isEmpty ? ("Auto re-index: no collection to watch", .systemOrange)
-            : ("Auto re-index: watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", .systemGreen)
-        add(watcher.title, dot: watcher.color)
+        let pending = pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
+        if indexing {
+            add("Indexing", dot: .systemBlue, sub: progressText)
+        } else if !autoIndex {
+            add("Auto re-index paused", dot: .systemOrange)
+        } else if watched.isEmpty {
+            add("No collection to watch", dot: .systemOrange)
+        } else {
+            add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: .systemGreen,
+                sub: pending ?? "No change detected")
+        }
         for p in watched {
-            add((p as NSString).lastPathComponent, #selector(openPath(_:)), indent: 1).representedObject = p
+            add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", indent: 1).representedObject = p
         }
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
-            add("Low Power Mode: embedding waits until it ends", dot: .systemOrange)
-        }
-
-        if autoIndex, !indexing {
-            add(pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
-                ?? "No change detected", indent: 0)
-        }
-
-        // A change seen by the watcher is newer than qmd's "Updated:", which only moves after a pass.
-        if !recent.isEmpty {
-            add("Recent changes:")
-            for c in recent {
-                add("\((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", #selector(openPath(_:)),
-                    enabled: FileManager.default.fileExists(atPath: c.path), indent: 1).representedObject = c.path
-            }
-        } else if let u = ix.updated {
-            add("Index updated \(u)", indent: 0)
+            add("Low Power Mode", dot: .systemOrange, sub: "Embedding waits until it ends")
         }
         if let last = lastIndex {
-            let ok = last.exit == 0
-            add("Last index: \(Self.shortTime(last.time))" + (ok ? "" : " · failed (exit \(last.exit))"),
-                dot: ok ? nil : .systemRed, indent: 0)
+            if last.exit == 0 {
+                add("Last index \(Self.shortTime(last.time))", dot: .systemGreen)
+            } else {
+                add("Last index failed", dot: .systemRed,
+                    sub: "\(Self.shortTime(last.time)) · exit \(last.exit)")
+            }
         }
-        if !ix.collections.isEmpty {
-            add(ix.collections.map { "\($0.name) \($0.files)" }.joined(separator: " · "), indent: 0)
+        for n in ix.notes { add(n, dot: .systemYellow) }
+        if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
+
+        // Index
+        section("Index")
+        let totals = [ix.docs.map { "\($0) docs" }, ix.vectors.map { "\($0) vectors" }, ix.size].compactMap { $0 }
+        add(totals.isEmpty ? "No index" : totals.joined(separator: " · "), icon: "books.vertical",
+            sub: ix.collections.isEmpty ? nil : ix.collections.map { "\($0.name) \($0.files)" }.joined(separator: " · "))
+        // A change seen by the watcher is newer than qmd's "Updated:", which only moves after a pass.
+        if recent.isEmpty, let u = ix.updated { add("Updated \(u)", icon: "calendar") }
+
+        if !recent.isEmpty {
+            section("Recent Changes")
+            for c in recent {
+                add((c.path as NSString).lastPathComponent, #selector(openPath(_:)), icon: "doc.text",
+                    sub: Self.shortTime(c.time, seconds: true),
+                    enabled: FileManager.default.fileExists(atPath: c.path)).representedObject = c.path
+            }
         }
-        for n in ix.notes { add(n, dot: .systemYellow, indent: 1) }
-        if let e = ix.error { add("qmd status: \(e)", dot: .systemRed, indent: 0) }
 
         // Actions and Settings submenus; the status above stays in the top-level menu.
         menu.addItem(.separator())
         let actions = NSMenu()
-        add("Actions").submenu = actions
-        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", enabled: !indexing, to: actions)
-        add("Restart Server", #selector(restartServer), to: actions)
-        add("Restart All", #selector(restartAll), to: actions)
-        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), to: actions)
-        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), to: actions)
+        add("Actions", icon: "bolt").submenu = actions
+        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", icon: "arrow.clockwise", enabled: !indexing, to: actions)
+        add("Restart Server", #selector(restartServer), icon: "arrow.counterclockwise", to: actions)
+        add("Restart All", #selector(restartAll), icon: "arrow.triangle.2.circlepath", to: actions)
+        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), icon: autoIndex ? "pause.circle" : "play.circle", to: actions)
+        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), icon: serverEnabled ? "stop.circle" : "play.circle", to: actions)
         let delayMenu = NSMenu()
         for d in delays {
             let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
             i.representedObject = d
             i.state = d == settle ? .on : .off
         }
-        add("Re-index Delay: \(Self.duration(settle))", to: actions).submenu = delayMenu
+        add("Re-index Delay: \(Self.duration(settle))", icon: "timer", to: actions).submenu = delayMenu
 
         let settings = NSMenu()
-        add("Settings").submenu = settings
-        add("Open Index Log", #selector(openIndexLog), to: settings)
-        add("Open Server Log", #selector(openServerLog), to: settings)
+        add("Settings", icon: "gearshape").submenu = settings
+        add("Open Index Log", #selector(openIndexLog), icon: "doc.plaintext", to: settings)
+        add("Open Server Log", #selector(openServerLog), icon: "terminal", to: settings)
         let defaultMenu = NSMenu()
         add("qmd's Default (\(ix.included.joined(separator: ", ")))", #selector(setDefaultCollection(_:)), to: defaultMenu)
             .state = defaultCollections == nil ? .on : .off
@@ -253,11 +258,11 @@ extension App {
             i.state = ix.searchDefault.contains(c.name) ? .on : .off
         }
         let d = ix.searchDefault
-        add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), to: settings).submenu = defaultMenu
+        add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), icon: "magnifyingglass", to: settings).submenu = defaultMenu
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q", to: settings).target = NSApp
+        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q", icon: "power", to: settings).target = NSApp
     }
 
     static func duration(_ s: Double) -> String {

@@ -11,9 +11,8 @@ import AppKit
 let usage = """
     QMD Bar: keeps qmd running (MCP server + auto re-index). Run without arguments to start the menu bar app.
 
-    usage: QMDBar [--print | --do <action> | --selftest | --help]
-      --print                 probe once and print the menu as text
-      --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
+    usage: QMDBar [--do <action> | --search <text> | --selftest | --help]
+      --do reindex            run one re-index pass (qmd update, embed, cleanup), wait for it, log to \(indexLog)
       --do restart-server     stop and start the qmd MCP server on port \(port)
       --do restart-all        restart-server, then reindex
       --search <text>         search the default collections like the menu does (the server must be up), print the results
@@ -90,27 +89,6 @@ if CommandLine.arguments.contains("--selftest") {
     }
     print(failed == 0 ? "selftest ok" : "selftest: \(failed) failed")
     exit(failed == 0 ? 0 : 1)
-}
-
-// `QMDBar --print`: probe once and print the menu as text (a check without clicking the menu bar).
-if CommandLine.arguments.contains("--print") {
-    let a = App()
-    a.snap = Probe.snapshot(full: true, previous: Snapshot())
-    a.watched = a.snap.index.paths
-    a.build()
-    print("icon: \(a.health)")
-    func dump(_ m: NSMenu, _ depth: Int) {
-        for i in m.items {
-            let mark = i.image != nil ? "● " : i.state == .on ? "✓ " : ""
-            print(String(repeating: "  ", count: depth) + (i.isSeparatorItem ? "—"
-                  : String(repeating: "  ", count: i.indentationLevel) + mark + i.title
-                  + (i.submenu != nil ? " ▸" : "") + (i.isEnabled ? "" : "  [disabled]")))
-            if let sub = i.submenu { dump(sub, depth + 1) }
-        }
-    }
-    dump(a.menu, 0)
-    NSStatusBar.system.removeStatusItem(a.item)
-    exit(0)
 }
 
 // `QMDBar --search <text>`: the menu's search, printed.

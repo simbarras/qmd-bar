@@ -36,7 +36,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     // Search: a field at the top of the menu, kept across rebuilds so typing survives them
     let searchItem = NSMenuItem(title: "Search", action: nil, keyEquivalent: "")
     let field = NSSearchField()
-    let boxes = NSStackView()                 // a checkbox per collection, above the field
+    let pills = NSSegmentedControl()          // a toggle per collection, above the field
     var ticked: [String]?                     // collections ticked; nil: the default ones
     var query = ""                            // the search whose results are shown
     var hits: [Hit] = []
@@ -269,13 +269,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
         return snap.index.collections.map(\.name).filter(on.contains)
     }
 
-    /// A collection checkbox above the search field: the shown search runs again.
-    @objc func tick(_ sender: NSButton) {
-        ticked = sender.state == .on ? searchIn + [sender.title] : searchIn.filter { $0 != sender.title }
+    /// A collection pill above the search field: the shown search runs again.
+    @objc func tick(_ sender: NSSegmentedControl) {
+        ticked = (0..<sender.segmentCount).filter(sender.isSelected).compactMap(sender.label)
         search(field)
     }
 
-    /// Default Search: toggle a collection, or back to qmd's default ones; the checkboxes follow.
+    /// Default Search: toggle a collection, or back to qmd's default ones; the pills follow.
     @objc func setDefaultCollection(_ sender: NSMenuItem) {
         if let c = sender.representedObject as? String {
             let d = snap.index.searchDefault
