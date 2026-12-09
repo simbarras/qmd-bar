@@ -12,6 +12,7 @@ struct IndexInfo {
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
     var paths: [String] = []                  // collection folders, for the watcher
+    var orphans = 0                           // what `qmd cleanup` would remove
     var error: String?
 }
 
@@ -148,6 +149,7 @@ enum Probe {
             if match(#"^\s+Include:\s+no"#, show) == nil { info.included.append(name) }   // "Include:  yes (default)"
         }
         info.paths = Array(Set(info.roots.values)).sorted()   // collections often share a folder
+        info.orphans = orphans(qmd(["cleanup", "--dry-run"]).out)
         return info
     }
 
@@ -176,6 +178,12 @@ enum Probe {
         return info
     }
 
+    /// Embedding chunks, records of deleted files and content hashes `qmd cleanup --dry-run` would remove
+    /// ("Would remove 3 orphaned embedding chunks"; checked by `--selftest`).
+    static func orphans(_ out: String) -> Int {
+        out.split(separator: "\n").compactMap { match(#"^Would remove (\d+) "#, String($0)).flatMap { Int($0[1]) } }.reduce(0, +)
+    }
+
     static func snapshot(full: Bool, previous: Snapshot) -> Snapshot {
         var s = previous
         s.portOpen = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
@@ -186,7 +194,7 @@ enum Probe {
     /// One re-index pass, appended to the index log, reporting (step, percent) as qmd runs. Returns the
     /// first failing step's result, or the last one's. In Low Power Mode it skips `qmd embed` (the heavy
     /// part): keyword search stays current, and the app runs a pass when Low Power Mode ends.
-    static func indexPass(progress: ((String, Int) -> Void)? = nil) -> Output {
+    static func indexPass(cleanup: Bool = false, progress: ((String, Int) -> Void)? = nil) -> Output {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: (indexLog as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if let size = (try? fm.attributesOfItem(atPath: indexLog))?[.size] as? Int, size > 5_000_000 {
@@ -204,8 +212,8 @@ enum Probe {
         }
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         var r: Output = (0, "")
-        // cleanup last: drop removed docs and orphans, then vacuum what update and embed left.
-        for step in [["update"]] + (lowPower ? [] : [["embed"]]) + [["cleanup"]] {
+        // cleanup last: drop the orphans, then vacuum what update and embed left.
+        for step in [["update"]] + (lowPower ? [] : [["embed"]]) + (cleanup ? [["cleanup"]] : []) {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
             r = qmd(step, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")

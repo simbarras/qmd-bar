@@ -208,6 +208,10 @@ extension App {
             }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
+        if ix.orphans > 0 {
+            add("\(ix.orphans) orphan\(ix.orphans == 1 ? "" : "s") in the index", #selector(cleanUp), dot: .systemYellow,
+                sub: indexing ? "Clean up after this pass" : "Click to re-index and clean up")
+        }
         if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
 
         // Index

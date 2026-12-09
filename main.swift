@@ -12,7 +12,8 @@ let usage = """
     QMD Bar: keeps qmd running (MCP server + auto re-index). Run without arguments to start the menu bar app.
 
     usage: QMDBar [--do <action> | --search <text> | --selftest | --help]
-      --do reindex            run one re-index pass (qmd update, embed, cleanup), wait for it, log to \(indexLog)
+      --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
+      --do cleanup            the same pass, then qmd cleanup (drop orphans, vacuum)
       --do restart-server     stop and start the qmd MCP server on port \(port)
       --do restart-all        restart-server, then reindex
       --search <text>         search the default collections like the menu does (the server must be up), print the results
@@ -59,6 +60,10 @@ if CommandLine.arguments.contains("--selftest") {
     check(ix.size == "20.2 MB" && ix.updated == "10m ago", "size/updated: \(String(describing: ix.size)) \(String(describing: ix.updated))")
     check(ix.notes == ["Metadata: 3 need extraction"], "notes: \(ix.notes)")
     check(ix.collections.map { "\($0.name) \($0.files)" } == ["wiki 610", "ops 116"], "collections: \(ix.collections)")
+    let dry = "Dry run — no changes made.\n\nWould clear 7 cached API responses\nWould remove 3 orphaned embedding chunks\n"
+        + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
+    check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
+    check(Probe.orphans("Would clear 0 cached API responses\n\u{1b}[2mNo orphaned embeddings to remove\u{1b}[0m\n") == 0, "orphans: none")
     // qmd's output on a terminal: progress codes, colors, and a line redrawn with \r
     let esc = "\u{1B}", bel = "\u{07}"
     check(Probe.percent("\(esc)]9;4;1;12\(bel)x\(esc)]9;4;1;45\(bel)\(esc)]9;4;0\(bel)") == 45, "percent: last code")
@@ -100,12 +105,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--search"), i + 1 < CommandLine
     exit(0)
 }
 
-// `QMDBar --do reindex|restart-server|restart-all`: run one menu action from the shell, same code path.
+// `QMDBar --do reindex|cleanup|restart-server|restart-all`: run one menu action from the shell, same code path.
 if let i = CommandLine.arguments.firstIndex(of: "--do") {
     App.cli = true
     let a = App()
     switch i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : "" {
     case "reindex": a.reindex()
+    case "cleanup": a.cleanUp()
     case "restart-server": a.restartServer()
     case "restart-all": a.restartAll()
     default: print(usage); exit(2)

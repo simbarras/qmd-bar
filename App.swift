@@ -28,6 +28,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var recent: [(path: String, time: Date)] = []   // the latest changed paths, newest first
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
+    var cleanupNext = false                   // the next pass ends with `qmd cleanup` (the orphans row)
     var lastIndex: (time: Date, exit: Int32)?
     var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
     var spin: Timer?                          // turns the icon while indexing
@@ -195,13 +196,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     @objc func reindex() {
         pending?.cancel()
         pendingAt = nil
-        if Self.cli { print("index done (exit \(Probe.indexPass().status)), log: \(indexLog)"); return }
+        if Self.cli { print("index done (exit \(Probe.indexPass(cleanup: cleanupNext).status)), log: \(indexLog)"); return }
         guard !indexing else { dirty = true; return }
         indexing = true
+        let cleanup = cleanupNext
+        cleanupNext = false
         updateIcon()
         rebuildIfOpen()
         DispatchQueue.global(qos: .utility).async {
-            let r = Probe.indexPass { step, pct in
+            let r = Probe.indexPass(cleanup: cleanup) { step, pct in
                 DispatchQueue.main.async {
                     if let p = self.progress, p == (step, pct) { return }
                     self.progress = (step, pct)
@@ -221,6 +224,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
                 else { self.updateIcon(); self.refresh(full: true) }
             }
         }
+    }
+
+    /// The orphans row: a re-index pass that ends with `qmd cleanup`.
+    @objc func cleanUp() {
+        cleanupNext = true
+        reindex()
     }
 
     @objc func restartServer() {
