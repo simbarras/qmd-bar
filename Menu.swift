@@ -158,13 +158,12 @@ extension App {
         if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", icon: "questionmark.circle", enabled: false) }
         if !hits.isEmpty { section("Results") }
         for h in hits {
-            let loc = (h.file.replacingOccurrences(of: "qmd://", with: "")).removingPercentEncoding ?? h.file
-            let file = ((loc as NSString).lastPathComponent as NSString).deletingPathExtension
+            let rel = h.rel ?? h.file
+            let file = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
             let name = h.heading.map { $0 == file ? file : "\(file) · \($0)" } ?? file   // an H1 repeating the name adds nothing
             // The folder inside its collection ("Notes/Concepts"), or the collection's name for a file at its root.
-            let parts = loc.split(separator: "/", maxSplits: 1).map(String.init)
-            let dir = parts.count == 2 ? (parts[1] as NSString).deletingLastPathComponent : ""
-            let i = add(name, #selector(openPath(_:)), icon: "doc.text", sub: dir.isEmpty ? parts[0] : dir,
+            let dir = (rel as NSString).deletingLastPathComponent
+            let i = add(name, #selector(openPath(_:)), icon: "doc.text", sub: dir.isEmpty ? h.collection ?? "" : dir,
                         enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
             i.representedObject = h.path
             i.toolTip = h.snippet
@@ -172,7 +171,7 @@ extension App {
 
         // Status
         section("Status")
-        if s.portOpen {
+        if s.serverUp {
             add("Server running", dot: .systemGreen, sub: "http://localhost:\(port)/mcp")
         } else if !serverEnabled {
             add("Server stopped", dot: .systemRed)
@@ -208,12 +207,14 @@ extension App {
             }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
-        let orphans = "\(ix.orphans) orphan\(ix.orphans == 1 ? "" : "s") in the index"
-        if ix.orphans > 0 {
-            add(orphans, #selector(cleanUp), dot: .systemYellow,
-                sub: indexing ? "Clean up after this pass" : "Click to re-index and clean up")
-        } else if ix.error == nil {   // a failed status knows no count
-            add(orphans, dot: .systemGreen)
+        if let n = ix.orphans {   // nil: the status or the dry run failed, no count
+            let orphans = "\(n) orphan\(n == 1 ? "" : "s") in the index"
+            if n > 0 {
+                add(orphans, #selector(cleanUp), dot: .systemYellow,
+                    sub: indexing ? "Clean up after this pass" : "Click to re-index and clean up")
+            } else {
+                add(orphans, dot: .systemGreen)
+            }
         }
         if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
 

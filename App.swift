@@ -45,7 +45,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     var searchError: String?
 
     var health: Health {
-        if !snap.portOpen { return .down }
+        if !snap.serverUp { return .down }
         if indexing { return .indexing }
         if !autoIndex || (lastIndex?.exit ?? 0) != 0 || snap.index.error != nil { return .warning }
         return .ok
@@ -88,7 +88,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
                     self.started = true
                     if autoIndex { self.reindex() }   // catch up on changes made while we were not running
                 }
-                if serverEnabled && !s.portOpen && Date().timeIntervalSince(self.lastStart) > 30 {
+                if serverEnabled && !s.serverUp && Date().timeIntervalSince(self.lastStart) > 30 {
                     self.startServer()
                 }
                 self.updateIcon()
@@ -171,7 +171,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
             }
             return nil
         }
-        if Self.cli { print(work() ?? "ok"); return }
+        if Self.cli { let err = work(); print(err ?? "ok"); if err != nil { Self.cliFailed = true }; return }
         DispatchQueue.global(qos: .userInitiated).async {
             let err = work()
             DispatchQueue.main.async {
@@ -196,7 +196,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     @objc func reindex() {
         pending?.cancel()
         pendingAt = nil
-        if Self.cli { print("index done (exit \(Probe.indexPass(cleanup: cleanupNext).status)), log: \(indexLog)"); return }
+        if Self.cli {
+            let status = Probe.indexPass(cleanup: cleanupNext).status
+            print("index done (exit \(status)), log: \(indexLog)")
+            if status != 0 { Self.cliFailed = true }
+            return
+        }
         guard !indexing else { dirty = true; return }
         indexing = true
         let cleanup = cleanupNext
@@ -362,6 +367,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     // MARK: CLI mode
 
     static var cli = false                    // `--do`: run actions synchronously and print instead of alerting
+    static var cliFailed = false              // `--do`: an action failed, exit 1
 
     func alert(_ title: String, _ text: String) {
         if Self.cli { print("\(title): \(text)"); return }

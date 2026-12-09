@@ -12,7 +12,7 @@ struct IndexInfo {
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
     var paths: [String] = []                  // collection folders, for the watcher
-    var orphans = 0                           // what `qmd cleanup` would remove
+    var orphans: Int?                         // what `qmd cleanup` would remove; nil: the dry run failed
     var error: String?
 }
 
@@ -27,12 +27,14 @@ struct Hit: Decodable {
     let title: String?
     let snippet: String?
     let line: Int?                            // the best match, 1-based
-    var path: String?
+    var collection: String?                   // "wiki", from `file`
+    var rel: String?                          // "Notes/A note.md": the path inside the collection, decoded
+    var path: String?                         // on disk, only inside the collection's folder
     var heading: String?                      // the section the match is in, read from the file
 }
 
 struct Snapshot {
-    var portOpen = false
+    var serverUp = false                      // qmd's server answers on the port
     var index = IndexInfo()
 }
 
@@ -144,13 +146,21 @@ enum Probe {
         var info = parse(r.out)
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`
         for (name, _) in info.collections {
-            let show = qmd(["collection", "show", name]).out
-            info.roots[name] = match(#"^\s+Path:\s+(.+)$"#, show).map { ($0[1] as NSString).resolvingSymlinksInPath }
-            if match(#"^\s+Include:\s+no"#, show) == nil { info.included.append(name) }   // "Include:  yes (default)"
+            let c = collection(qmd(["collection", "show", name]).out)
+            info.roots[name] = c.root
+            if c.included { info.included.append(name) }
         }
         info.paths = Array(Set(info.roots.values)).sorted()   // collections often share a folder
-        info.orphans = orphans(qmd(["cleanup", "--dry-run"]).out)
+        let dry = qmd(["cleanup", "--dry-run"])
+        info.orphans = dry.status == 0 ? orphans(dry.out) : nil   // a failed dry run knows no count
         return info
+    }
+
+    /// A collection's folder and whether qmd searches it when none are named, from `qmd collection show <name>`
+    /// ("  Path:     /Users/…/notes", "  Include:  yes (default)"; checked by `--selftest`).
+    static func collection(_ show: String) -> (root: String?, included: Bool) {
+        (match(#"^\s+Path:\s+(.+)$"#, show).map { ($0[1] as NSString).resolvingSymlinksInPath },
+         match(#"^\s+Include:\s+no"#, show) == nil)
     }
 
     /// The numbers in `qmd status` output (checked by `--selftest`).
@@ -186,7 +196,11 @@ enum Probe {
 
     static func snapshot(full: Bool, previous: Snapshot) -> Snapshot {
         var s = previous
-        s.portOpen = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
+        // The port is open, and on a full probe qmd's /health answers: not another program on the port, not a
+        // hung server. /health adds a line to qmd's mcp.log, so once a minute (and after each server command), not every 5 s.
+        let open = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
+        s.serverUp = open && (full ? run("/usr/bin/curl", ["-sf", "--max-time", "2", "http://localhost:\(port)/health"], env: nil).status == 0
+                                   : previous.serverUp)
         if full { s.index = indexInfo() }
         return s
     }
@@ -262,7 +276,12 @@ enum Probe {
             var h = h
             // qmd://<collection>/<percent-encoded path in that collection's folder>
             let parts = h.file.replacingOccurrences(of: "qmd://", with: "").split(separator: "/", maxSplits: 1).map(String.init)
-            if parts.count == 2, let root = roots[parts[0]], let rel = parts[1].removingPercentEncoding { h.path = root + "/" + rel }
+            if parts.count == 2 { h.collection = parts[0]; h.rel = parts[1].removingPercentEncoding }
+            if let c = h.collection, let root = roots[c], let rel = h.rel {
+                // Whatever answers on the port: a "../" must not open (or launch) something outside the notes.
+                let p = (root + "/" + rel as NSString).standardizingPath
+                if p.hasPrefix(root + "/") { h.path = p }
+            }
             if let p = h.path, let line = h.line, let text = try? String(contentsOfFile: p, encoding: .utf8) {
                 h.heading = heading(in: text, at: line)
             }

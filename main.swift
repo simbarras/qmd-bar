@@ -12,6 +12,7 @@ let usage = """
     QMD Bar: keeps qmd running (MCP server + auto re-index). Run without arguments to start the menu bar app.
 
     usage: QMDBar [--do <action> | --search <text> | --selftest | --help]
+      (--do exits 1 when the action fails)
       --do reindex            run one re-index pass (qmd update + qmd embed), wait for it, log to \(indexLog)
       --do cleanup            the same pass, then qmd cleanup (drop orphans, vacuum)
       --do restart-server     stop and start the qmd MCP server on port \(port)
@@ -64,6 +65,11 @@ if CommandLine.arguments.contains("--selftest") {
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
     check(Probe.orphans("Would clear 0 cached API responses\n\u{1b}[2mNo orphaned embeddings to remove\u{1b}[0m\n") == 0, "orphans: none")
+    // `qmd collection show <name>`: the folder to watch, and whether qmd searches it by default
+    let show = Probe.collection("Collection: ops\n  Path:     /v/ops notes\n  Pattern:  **/*.md\n  Include:  yes (default)\n  Contexts: 1\n")
+    check(show.root == "/v/ops notes" && show.included, "collection: \(show)")
+    check(!Probe.collection("Collection: x\n  Path:     /v\n  Include:  no\n").included, "collection: excluded")
+    check(Probe.collection("Collection not found: x\n").root == nil, "collection: not found")
     // qmd's output on a terminal: progress codes, colors, and a line redrawn with \r
     let esc = "\u{1B}", bel = "\u{07}"
     check(Probe.percent("\(esc)]9;4;1;12\(bel)x\(esc)]9;4;1;45\(bel)\(esc)]9;4;0\(bel)") == 45, "percent: last code")
@@ -74,6 +80,11 @@ if CommandLine.arguments.contains("--selftest") {
     let found = Probe.hits(##"{"results":[{"docid":"#a1","file":"qmd://wiki/Notes/1-to-N%20Matching.md","title":"1-to-N","score":0.9,"line":3,"snippet":"3: x"},{"file":"qmd://gone/a.md","title":"","snippet":""}]}"##,
                            roots: ["wiki": "/v"])
     check(found.error == nil && found.hits.map(\.path) == ["/v/Notes/1-to-N Matching.md", nil], "hits: \(found)")
+    check(found.hits.first.map { [$0.collection, $0.rel] } == ["wiki", "Notes/1-to-N Matching.md"], "hits: collection/rel")
+    // A path that climbs out of the collection's folder is never opened.
+    let out = Probe.hits(#"{"results":[{"file":"qmd://wiki/..%2F..%2Ftmp%2Fx.app"},{"file":"qmd://wiki/Notes/../../v2/a.md"}]}"#,
+                         roots: ["wiki": "/v"])
+    check(out.hits.map(\.path) == [nil, nil], "hits: outside the collection: \(out.hits.map(\.path))")
     let note = "---\ntags: x\n---\n# Note\ntext\n## Part A ##\n```sh\n# not a heading\n```\nmatch here"
     check(Probe.heading(in: note, at: 10) == "Part A", "heading: \(String(describing: Probe.heading(in: note, at: 10)))")
     check(Probe.heading(in: note, at: 2) == nil && Probe.heading(in: note, at: 4) == "Note", "heading: before the first one")
@@ -97,7 +108,8 @@ if CommandLine.arguments.contains("--selftest") {
 }
 
 // `QMDBar --search <text>`: the menu's search, printed.
-if let i = CommandLine.arguments.firstIndex(of: "--search"), i + 1 < CommandLine.arguments.count {
+if let i = CommandLine.arguments.firstIndex(of: "--search") {
+    guard i + 1 < CommandLine.arguments.count else { print(usage); exit(2) }   // not a second menu bar app
     let ix = Probe.indexInfo()
     let r = Probe.search(CommandLine.arguments[i + 1], in: ix.searchDefault, roots: ix.roots)
     if let e = r.error { print(e); exit(1) }
@@ -117,7 +129,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--do") {
     default: print(usage); exit(2)
     }
     NSStatusBar.system.removeStatusItem(a.item)
-    exit(0)
+    exit(App.cliFailed ? 1 : 0)
 }
 
 let app = NSApplication.shared

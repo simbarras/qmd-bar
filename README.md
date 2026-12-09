@@ -24,12 +24,13 @@ Every command runs as `qmd …` with your login shell's environment. Nothing els
 | When | Command |
 |---|---|
 | Every minute, on menu open, after each pass | `qmd status` (docs, vectors, size, pending work), then `qmd collection show <name>` per collection (folder to watch, default search collections) |
-| Every 5 s | `nc -z localhost <port>`: is the server up? (not qmd) |
+| Every 5 s | `nc -z localhost <port>`: is the port open? (not qmd) |
+| Every minute, on menu open, after each server command | `GET http://localhost:<port>/health`: is it qmd's server, and does it answer? |
 | At launch, and when the port is closed (at most every 30 s) | `qmd mcp --http --daemon --port <port>` |
 | **Restart Server** | `qmd mcp stop`, then `qmd mcp --http --daemon --port <port>` |
 | **Stop Server** | `qmd mcp stop` |
 | **Re-index Now** (⌘R), `--do reindex` | A re-index: `qmd update` (scan the collection folders for new, changed and removed files), then `qmd embed` (compute vectors for what changed; skipped in Low Power Mode). Output goes to the index log |
-| Each status check | `qmd cleanup --dry-run`, which changes nothing: when it would remove orphans (records of deleted files, orphaned content hashes and embedding chunks), Status shows their count (0 when there are none) |
+| Each status check | `qmd cleanup --dry-run`, which changes nothing: when it would remove orphans (records of deleted files, orphaned content hashes and embedding chunks), Status shows their count (0 when there are none; no row when the dry run fails) |
 | Clicking the orphans row, `--do cleanup` | A re-index, then `qmd cleanup` (drop the orphans, clear qmd's cache of LLM responses, compact and vacuum the database) |
 | At launch | A re-index, to catch up on changes made while the app was not running |
 | A `.md` file or folder changes in a watched folder | A re-index, once changes have settled for the Re-index Delay (30 s by default) |
@@ -55,7 +56,7 @@ Restart the app after changing them.
 ## Command line
 
 ```bash
-~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # reindex | cleanup | restart-server | restart-all
+~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --do reindex            # reindex | cleanup | restart-server | restart-all; exits 1 when it fails
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --selftest              # check the status parser and the file watcher filter
 ~/Applications/QMD\ Bar.app/Contents/MacOS/QMDBar --help                  # all options
 ```
