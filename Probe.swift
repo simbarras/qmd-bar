@@ -47,8 +47,8 @@ enum Probe {
     static let env: [String: String] = {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         let mark = "__QMDBAR_ENV__"
-        let r = run(shell, ["-ilc", "echo \(mark); /usr/bin/env"], env: nil)
-        guard let tail = r.out.components(separatedBy: mark + "\n").last, r.status == 0 else {
+        guard let out = detached(shell, ["-ilc", "echo \(mark); /usr/bin/env"]),
+              let tail = out.components(separatedBy: mark + "\n").last else {
             return ProcessInfo.processInfo.environment
         }
         var e: [String: String] = [:]
@@ -58,6 +58,34 @@ enum Probe {
         }
         return e["PATH"] == nil ? ProcessInfo.processInfo.environment : e
     }()
+
+    /// A command's stdout, or nil if it fails, run in a new session (no controlling terminal): an interactive
+    /// shell started from a terminal (`--do` in a shell function) otherwise stops, waiting to be the foreground job.
+    static func detached(_ exe: String, _ args: [String]) -> String? {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return nil }
+        var fa: posix_spawn_file_actions_t?
+        var attr: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&fa)
+        posix_spawnattr_init(&attr)
+        defer { posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&attr) }
+        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&fa, fds[1], 1)
+        posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addclose(&fa, fds[0])
+        posix_spawn_file_actions_addclose(&fa, fds[1])
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+        let argv = ([exe] + args).map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, exe, &fa, &attr, argv, environ) == 0
+        close(fds[1])
+        let data = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true).readDataToEndOfFile()
+        guard spawned else { return nil }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        return status == 0 ? String(decoding: data, as: UTF8.self) : nil
+    }
 
     static var serverLog: String {
         "\(env["XDG_CACHE_HOME"] ?? "\(home)/.cache")/qmd/mcp.log"
