@@ -241,6 +241,11 @@ enum Probe {
         out.split(separator: "\n").compactMap { match(#"^Would remove (\d+) "#, String($0)).flatMap { Int($0[1]) } }.reduce(0, +)
     }
 
+    /// The embedding model `qmd embed` names ("Model: embeddinggemma-300M-Q8_0.gguf" → "embeddinggemma-300M-Q8_0"; checked by `--selftest`).
+    static func embedModel(_ out: String) -> String? {
+        match(#"^Model: (\S+?)(?:\.gguf)?$"#, out)?[1]
+    }
+
     static func snapshot(full: Bool, health: Bool = false, previous: Snapshot) -> Snapshot {
         var s = previous
         // The port is open, and on a full or health probe qmd's /health answers: not another program on the port, not a
@@ -254,9 +259,9 @@ enum Probe {
     }
 
     /// One re-index pass, appended to the index log, reporting (step, percent) as qmd runs. Returns the
-    /// first failing step's result, or the last one's. In Low Power Mode it skips `qmd embed` (the heavy
+    /// first failing step's result, or the last one's, and the model `qmd embed` named. In Low Power Mode it skips `qmd embed` (the heavy
     /// part): keyword search stays current, and the app runs a pass when Low Power Mode ends.
-    static func indexPass(cleanup: Bool = false, progress: ((String, Int) -> Void)? = nil) -> Output {
+    static func indexPass(cleanup: Bool = false, progress: ((String, Int) -> Void)? = nil) -> (result: Output, model: String?) {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: (indexLog as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if let size = (try? fm.attributesOfItem(atPath: indexLog))?[.size] as? Int, size > 5_000_000 {
@@ -274,16 +279,18 @@ enum Probe {
         }
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         var r: Output = (0, "")
+        var model: String?
         // cleanup last: drop the orphans, then vacuum what update and embed left. Background QoS: efficiency cores, throttled I/O.
         for step in [["update"]] + (lowPower ? [] : [["embed"]]) + (cleanup ? [["cleanup"]] : []) {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
             r = qmd(step, qos: .background, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")
+            if step == ["embed"] { model = embedModel(r.out) }
             if r.status != 0 { break }
         }
         if lowPower && r.status == 0 { log("\(stamp()) qmd embed skipped: Low Power Mode\n") }
         log("\(stamp()) index done (exit \(r.status))\n")
-        return r
+        return (r, model)
     }
 
     // MARK: Search

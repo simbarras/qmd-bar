@@ -259,7 +259,7 @@ extension App {
         if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e, enabled: false) }
 
         // Index
-        section("Index")
+        section(embedModel.map { "Indexed by \($0)" } ?? "Index")
         let totals = [ix.docs.map { "\($0) docs" }, ix.vectors.map { "\($0) vectors" }, ix.size].compactMap { $0 }
         let counts = ix.collections.map { "\($0.name) \($0.files)" }
         let collections = NSMenu()   // a collection's folder in Finder, with its own count and update time

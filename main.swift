@@ -66,6 +66,8 @@ if CommandLine.arguments.contains("--selftest") {
           && Probe.folder("/v", pattern: "*.md") == "/v" && Probe.folder("/v", pattern: nil) == "/v", "folder")
     let dry = "Dry run — no changes made.\n\nWould clear 7 cached API responses\nWould remove 3 orphaned embedding chunks\n"
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
+    check(Probe.embedModel("Embedding 3 documents\nModel: embeddinggemma-300M-Q8_0.gguf\n\nDone\n") == "embeddinggemma-300M-Q8_0"
+          && Probe.embedModel("All content hashes already have embeddings.\n") == nil, "embed model")
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
     check([App.orphanColor(0, vectors: 0), App.orphanColor(73, vectors: 1468), App.orphanColor(74, vectors: 1468),
            App.orphanColor(294, vectors: 1468), App.orphanColor(3, vectors: 0)]

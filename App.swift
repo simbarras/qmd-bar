@@ -30,6 +30,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var dirty = false                         // changes arrived during a pass: run another one after it
     var cleanupNext = false                   // the next pass ends with `qmd cleanup` (Re-index and Clean Up, Last index row)
     var lastIndex: (time: Date, exit: Int32, secs: Double)?
+    var embedModel: String?                   // what the last pass's `qmd embed` named; kept when a pass skips embed
     var orphans: Int?                         // what `qmd cleanup` would remove, counted after each pass; nil: not yet, or the dry run failed
     var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
     var spin: Timer?                          // turns the icon while indexing
@@ -205,7 +206,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         pending?.cancel()
         pendingAt = nil
         if Self.cli {
-            let status = Probe.indexPass(cleanup: cleanupNext).status
+            let status = Probe.indexPass(cleanup: cleanupNext).result.status
             print("index done (exit \(status)), log: \(indexLog)")
             if status != 0 { Self.cliFailed = true }
             return
@@ -218,7 +219,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         rebuildIfOpen()
         DispatchQueue.global(qos: .utility).async {
             let t0 = Date()
-            let r = Probe.indexPass(cleanup: cleanup) { step, pct in
+            let (r, model) = Probe.indexPass(cleanup: cleanup) { step, pct in
                 DispatchQueue.main.async {
                     if let p = self.progress, p == (step, pct) { return }
                     self.progress = (step, pct)
@@ -230,6 +231,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             let orphans = Probe.orphanCount()
             DispatchQueue.main.async {
                 self.orphans = orphans
+                if let model { self.embedModel = model }
                 if r.status != 0 && (self.lastIndex?.exit ?? 0) == 0 {   // only when it starts failing, not on every pass
                     let line = Probe.lastLine(r.out)
                     self.notify("qmd re-index failed", line.isEmpty ? "exit \(r.status)" : line)
