@@ -301,6 +301,9 @@ extension App {
         let d = ix.searchDefault
         add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), icon: "magnifyingglass", to: settings).submenu = defaultMenu
         add("Rerank by Default", #selector(toggleRerankDefault), icon: "arrow.up.arrow.down", to: settings).state = rerankDefault ? .on : .off
+        // The models a search runs (lex needs none; the typed lex + vec query skips qmd's expansion model)
+        add("Search Model: " + (ix.models["embed"] ?? "qmd's default"), icon: "cpu", sub: "Embeds the query for vector search", enabled: false, to: settings)
+        add("Rerank Model: " + (ix.models["rerank"] ?? "qmd's default"), icon: "cpu", sub: "Reorders the results when Rerank is ticked", enabled: false, to: settings)
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off

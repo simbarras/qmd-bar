@@ -68,6 +68,11 @@ if CommandLine.arguments.contains("--selftest") {
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
     check(Probe.embedModel("Embedding 3 documents\nModel: embeddinggemma-300M-Q8_0.gguf\n\nDone\n") == "embeddinggemma-300M-Q8_0"
           && Probe.embedModel("All content hashes already have embeddings.\n") == nil, "embed model")
+    let yml = "collections:\n  wiki:\n    path: /v\nmodels:\n  embed: hf:ggml-org/embeddinggemma-300M-GGUF/embeddinggemma-300M-Q8_0.gguf\n"
+        + "  rerank: \"hf:ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf\"\nother: 1\n"
+    check(Probe.models(yml, env: ["QMD_GENERATE_MODEL": "/m/x.gguf", "QMD_RERANK_MODEL": "/m/y.gguf"])
+          == ["embed": "embeddinggemma-300M-Q8_0", "rerank": "qwen3-reranker-0.6b-q8_0", "generate": "x"]
+          && Probe.models("", env: [:]).isEmpty, "models: \(Probe.models(yml, env: [:]))")
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
     check([App.orphanColor(0, vectors: 0), App.orphanColor(73, vectors: 1468), App.orphanColor(74, vectors: 1468),
            App.orphanColor(294, vectors: 1468), App.orphanColor(3, vectors: 0)]

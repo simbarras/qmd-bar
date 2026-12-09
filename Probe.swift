@@ -12,6 +12,7 @@ struct IndexInfo {
     var included: [String] = []               // collections qmd searches when none are named
     var error: String?
     var version: String?                      // "2.9.0" from `qmd --version`: the installed qmd, the one a restart runs
+    var models: [String: String] = [:]        // "embed"/"rerank"/"generate" → short model name, from qmd's config (`Probe.models`)
 }
 
 extension IndexInfo {
@@ -179,6 +180,9 @@ enum Probe {
         }
         var info = parse(r.out)
         info.version = match(#"(\d+\.\d+\.\d+\S*)"#, qmd(["--version"]).out)?[1]
+        // The models qmd runs: its config's `models:` block, where qmd looks for it (no qmd command prints them without downloading)
+        let dir = env["QMD_CONFIG_DIR"] ?? env["XDG_CONFIG_HOME"].map { $0 + "/qmd" } ?? (env["HOME"] ?? NSHomeDirectory()) + "/.config/qmd"
+        info.models = models((try? String(contentsOfFile: dir + "/index.yml", encoding: .utf8)) ?? "", env: env)
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`; a failure sets error, so the watcher keeps its folders
         for name in info.collections.map(\.name) {
             let r = qmd(["collection", "show", name])
@@ -188,6 +192,17 @@ enum Probe {
             if c.included { info.included.append(name) }
         }
         return info
+    }
+
+    /// The models in qmd's config ("models:\n  rerank: hf:…/qwen3-reranker-0.6b-q8_0.gguf" → ["rerank": "qwen3-reranker-0.6b-q8_0"]),
+    /// else qmd's `QMD_<KIND>_MODEL` variables, as qmd resolves them; a kind in neither is qmd's built-in default (checked by `--selftest`).
+    static func models(_ yml: String, env: [String: String]) -> [String: String] {
+        var m: [String: String] = [:]
+        for line in (match(#"^models:[^\n]*\n((?:[ \t]+[^\n]*(?:\n|$))*)"#, yml)?[1] ?? "").split(separator: "\n") {
+            if let kv = match(#"^\s+(\w+):\s*["']?([^"'\s]+)"#, String(line)) { m[kv[1]] = kv[2] }
+        }
+        for k in ["embed", "rerank", "generate"] where m[k] == nil { m[k] = env["QMD_\(k.uppercased())_MODEL"] }
+        return m.mapValues { ($0.split(separator: "/").last.map(String.init) ?? $0).replacingOccurrences(of: #"\.gguf$"#, with: "", options: .regularExpression) }
     }
 
     /// What `qmd cleanup` would remove; nil: the dry run failed. Run after each pass, not on a timer.
