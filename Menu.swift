@@ -217,16 +217,16 @@ extension App {
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
             add("Low Power Mode", dot: .systemOrange, sub: "Embedding waits until it ends")
         }
-        // One row: last pass · orphan count (nil: the status or the dry run failed, no count); worst colour wins.
+        // One row: last pass · orphan count (nil: no pass yet, or the dry run failed); worst colour wins.
         let failed = (lastIndex?.exit ?? 0) != 0
-        let dirty = (ix.orphans ?? 0) > 0
+        let dirty = (orphans ?? 0) > 0
         let row = [lastIndex.map { failed ? "Last index failed" : "Last index \(Self.ago($0.time))" },
-                   ix.orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
+                   orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
         let subs = [lastIndex.flatMap { failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
                     dirty ? (indexing ? "Clean up after this pass" : "Click to re-index and clean up") : nil].compactMap { $0 }
         if !row.isEmpty {
             add(row.joined(separator: " · "), dirty ? #selector(cleanUp) : failed ? #selector(openIndexLog) : nil,
-                dot: failed ? .systemRed : Self.orphanColor(ix.orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
+                dot: failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
                 sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }

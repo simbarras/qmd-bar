@@ -30,6 +30,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var dirty = false                         // changes arrived during a pass: run another one after it
     var cleanupNext = false                   // the next pass ends with `qmd cleanup` (the orphans row)
     var lastIndex: (time: Date, exit: Int32)?
+    var orphans: Int?                         // what `qmd cleanup` would remove, counted after each pass; nil: not yet, or the dry run failed
     var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
     var spin: Timer?                          // turns the icon while indexing
     var spinFrame = 0
@@ -69,17 +70,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.ticks += 1
-            self.refresh(full: self.ticks % 12 == 0)   // qmd status once a minute, the port check every 5 s
+            // the port every 5 s, /health every minute, qmd status every 10 min (and on menu open, after each pass)
+            self.refresh(full: self.ticks % 120 == 0, health: self.ticks % 12 == 0)
         }
+        timer.tolerance = 1   // let macOS batch this wakeup with others
         RunLoop.main.add(timer, forMode: .common)   // .common: keep ticking (and the countdown moving) while the menu is open
     }
 
-    func refresh(full: Bool) {
+    func refresh(full: Bool, health: Bool = false) {
         guard !busy else { fullPending = fullPending || full; return }
         busy = true
         let previous = snap
         DispatchQueue.global(qos: .utility).async {
-            let s = Probe.snapshot(full: full, previous: previous)
+            let s = Probe.snapshot(full: full, health: health, previous: previous)
             DispatchQueue.main.async {
                 self.snap = s
                 self.busy = false
@@ -217,7 +220,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
                     self.rebuildIfOpen()
                 }
             }
+            let orphans = Probe.orphanCount()
             DispatchQueue.main.async {
+                self.orphans = orphans
                 if r.status != 0 && (self.lastIndex?.exit ?? 0) == 0 {   // only when it starts failing, not on every pass
                     let line = Probe.lastLine(r.out)
                     self.notify("qmd re-index failed", line.isEmpty ? "exit \(r.status)" : line)

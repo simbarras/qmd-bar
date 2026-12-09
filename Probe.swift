@@ -12,7 +12,6 @@ struct IndexInfo {
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
     var paths: [String] = []                  // collection folders, for the watcher
-    var orphans: Int?                         // what `qmd cleanup` would remove; nil: the dry run failed
     var error: String?
 }
 
@@ -67,9 +66,10 @@ enum Probe {
     /// Run a command: its exit status and its stdout + stderr, cleaned of terminal codes. With `progress`,
     /// stderr is a pseudo-terminal: qmd only reports progress to a terminal, as OSC 9;4 percent codes.
     @discardableResult
-    static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env,
+    static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env, qos: QualityOfService = .default,
                     progress: ((Int) -> Void)? = nil) -> Output {
         let p = Process()
+        p.qualityOfService = qos
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         if let env { p.environment = env }
@@ -119,8 +119,8 @@ enum Probe {
         return Int(last[..<end])
     }
 
-    static func qmd(_ args: [String], progress: ((Int) -> Void)? = nil) -> Output {
-        let r = run("/usr/bin/env", ["qmd"] + args, progress: progress)
+    static func qmd(_ args: [String], qos: QualityOfService = .default, progress: ((Int) -> Void)? = nil) -> Output {
+        let r = run("/usr/bin/env", ["qmd"] + args, qos: qos, progress: progress)
         return r.status == 127 ? (127, "qmd not found on your login shell's PATH") : r
     }
 
@@ -151,9 +151,13 @@ enum Probe {
             if c.included { info.included.append(name) }
         }
         info.paths = Array(Set(info.roots.values)).sorted()   // collections often share a folder
-        let dry = qmd(["cleanup", "--dry-run"])
-        info.orphans = dry.status == 0 ? orphans(dry.out) : nil   // a failed dry run knows no count
         return info
+    }
+
+    /// What `qmd cleanup` would remove; nil: the dry run failed. Run after each pass, not on a timer.
+    static func orphanCount() -> Int? {
+        let dry = qmd(["cleanup", "--dry-run"])
+        return dry.status == 0 ? orphans(dry.out) : nil
     }
 
     /// A collection's folder and whether qmd searches it when none are named, from `qmd collection show <name>`
@@ -202,12 +206,12 @@ enum Probe {
         out.split(separator: "\n").compactMap { match(#"^Would remove (\d+) "#, String($0)).flatMap { Int($0[1]) } }.reduce(0, +)
     }
 
-    static func snapshot(full: Bool, previous: Snapshot) -> Snapshot {
+    static func snapshot(full: Bool, health: Bool = false, previous: Snapshot) -> Snapshot {
         var s = previous
-        // The port is open, and on a full probe qmd's /health answers: not another program on the port, not a
+        // The port is open, and on a full or health probe qmd's /health answers: not another program on the port, not a
         // hung server. /health adds a line to qmd's mcp.log, so once a minute (and after each server command), not every 5 s.
         let open = run("/usr/bin/nc", ["-z", "-G", "1", "localhost", "\(port)"], env: nil).status == 0
-        s.serverUp = open && (full ? run("/usr/bin/curl", ["-sf", "--max-time", "2", "http://localhost:\(port)/health"], env: nil).status == 0
+        s.serverUp = open && (full || health ? run("/usr/bin/curl", ["-sf", "--max-time", "2", "http://localhost:\(port)/health"], env: nil).status == 0
                                    : previous.serverUp)
         if full { s.index = indexInfo() }
         return s
@@ -234,10 +238,10 @@ enum Probe {
         }
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         var r: Output = (0, "")
-        // cleanup last: drop the orphans, then vacuum what update and embed left.
+        // cleanup last: drop the orphans, then vacuum what update and embed left. Background QoS: efficiency cores, throttled I/O.
         for step in [["update"]] + (lowPower ? [] : [["embed"]]) + (cleanup ? [["cleanup"]] : []) {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
-            r = qmd(step, progress: progress.map { p in { p(step[0], $0) } })
+            r = qmd(step, qos: .background, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")
             if r.status != 0 { break }
         }
