@@ -57,6 +57,12 @@ if CommandLine.arguments.contains("--selftest") {
     check(ix.size == "20.2 MB" && ix.updated == "10m ago", "size/updated: \(String(describing: ix.size)) \(String(describing: ix.updated))")
     check(ix.notes == ["Metadata: 3 need extraction"], "notes: \(ix.notes)")
     check(ix.collections.map { "\($0.name) \($0.files)" } == ["wiki 610", "ops 116"], "collections: \(ix.collections)")
+    // qmd's output on a terminal: progress codes, colors, and a line redrawn with \r
+    let esc = "\u{1B}", bel = "\u{07}"
+    check(Probe.percent("\(esc)]9;4;1;12\(bel)x\(esc)]9;4;1;45\(bel)\(esc)]9;4;0\(bel)") == 45, "percent: last code")
+    check(Probe.percent("\(esc)]9;4;1;12\(bel)\(esc)]9;4;1;4") == nil, "percent: cut-off code is not read as 4")
+    let cleaned = Probe.clean("Indexing: 1/3\rIndexing: 3/3\r\r\n\(esc)[36mDone\(esc)[0m\(esc)]9;4;1;100\(bel)\r\n")
+    check(cleaned == "Indexing: 3/3\nDone\n", "clean: \(cleaned.debugDescription)")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }
     let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir

@@ -44,8 +44,11 @@ enum Probe {
         "\(env["XDG_CACHE_HOME"] ?? "\(home)/.cache")/qmd/mcp.log"
     }
 
+    /// Run a command: its exit status and its stdout + stderr, cleaned of terminal codes. With `progress`,
+    /// stderr is a pseudo-terminal: qmd only reports progress to a terminal, as OSC 9;4 percent codes.
     @discardableResult
-    static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env) -> Output {
+    static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env,
+                    progress: ((Int) -> Void)? = nil) -> Output {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -53,17 +56,51 @@ enum Probe {
         let pipe = Pipe()
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = pipe
-        p.standardError = pipe
+        var master: Int32 = -1, slave: Int32 = -1
+        let tty = progress != nil && openpty(&master, &slave, nil, nil, nil) == 0
+            ? FileHandle(fileDescriptor: slave, closeOnDealloc: true) : nil
+        defer { if master >= 0 { close(master) } }
+        p.standardError = tty ?? pipe
         do { try p.run() } catch { return (-1, "\(error)") }
+        try? tty?.close()   // only the child holds the terminal now: the master reads EOF when it exits
+        let ttyData = NSMutableData()
+        let reader = DispatchGroup()
+        if tty != nil, let progress {
+            DispatchQueue.global(qos: .utility).async(group: reader) {
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = read(master, &buf, buf.count)
+                    if n < 0 && errno == EINTR { continue }
+                    if n <= 0 { break }
+                    ttyData.append(buf, length: n)
+                    let tail = (ttyData as Data).suffix(64)
+                    if let pct = percent(String(decoding: tail, as: UTF8.self)) { progress(pct) }
+                }
+            }
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        let out = String(decoding: data, as: UTF8.self)
-            .replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
-        return (p.terminationStatus, out)
+        reader.wait()
+        return (p.terminationStatus, clean(String(decoding: data + (ttyData as Data), as: UTF8.self)))
     }
 
-    static func qmd(_ args: [String]) -> Output {
-        let r = run("/usr/bin/env", ["qmd"] + args)
+    /// Terminal output as a log should read it: no color, cursor or progress codes, and of a line
+    /// redrawn with \r only its last state (checked by `--selftest`).
+    static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]|\u{1B}\\][^\u{07}]*\u{07}", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\r+\n", with: "\n", options: .regularExpression)   // a terminal sends \n as \r\n
+            .replacingOccurrences(of: "[^\n]*\r", with: "", options: .regularExpression)
+    }
+
+    /// The last complete progress code in `s` ("\e]9;4;1;45\a" → 45), nil if none (checked by `--selftest`).
+    static func percent(_ s: String) -> Int? {
+        guard let last = s.components(separatedBy: "\u{1B}]9;4;1;").dropFirst().last,
+              let end = last.firstIndex(of: "\u{07}") else { return nil }
+        return Int(last[..<end])
+    }
+
+    static func qmd(_ args: [String], progress: ((Int) -> Void)? = nil) -> Output {
+        let r = run("/usr/bin/env", ["qmd"] + args, progress: progress)
         return r.status == 127 ? (127, "qmd not found on your login shell's PATH") : r
     }
 
@@ -127,8 +164,10 @@ enum Probe {
         return s
     }
 
-    /// One re-index pass, appended to the index log. Returns the exit status of the first failing step.
-    static func indexPass() -> Int32 {
+    /// One re-index pass, appended to the index log, reporting (step, percent) as qmd runs. Returns the
+    /// first failing step's result, or the last one's. In Low Power Mode it skips `qmd embed` (the heavy
+    /// part): keyword search stays current, and the app runs a pass when Low Power Mode ends.
+    static func indexPass(progress: ((String, Int) -> Void)? = nil) -> Output {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: (indexLog as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if let size = (try? fm.attributesOfItem(atPath: indexLog))?[.size] as? Int, size > 5_000_000 {
@@ -144,15 +183,16 @@ enum Probe {
         let stamp = { () -> String in
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return "[\(f.string(from: Date()))]"
         }
-        var status: Int32 = 0
-        for step in [["update"], ["embed"]] {
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        var r: Output = (0, "")
+        for step in lowPower ? [["update"]] : [["update"], ["embed"]] {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
-            let r = qmd(step)
+            r = qmd(step, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")
-            status = r.status
-            if status != 0 { break }
+            if r.status != 0 { break }
         }
-        log("\(stamp()) index done (exit \(status))\n")
-        return status
+        if lowPower && r.status == 0 { log("\(stamp()) qmd embed skipped: Low Power Mode\n") }
+        log("\(stamp()) index done (exit \(r.status))\n")
+        return r
     }
 }

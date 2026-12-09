@@ -15,12 +15,52 @@ extension App {
             }
         }()
         let waiting = health == .ok && pendingAt != nil   // a change was seen, its pass is counting down
-        let img = waiting ? Self.pendingIcon : NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        let spinning = health == .indexing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if spinning, spin == nil {
+            let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.spinFrame += 1
+                self.item.button?.image = Self.spinFrames[self.spinFrame % Self.spinFrames.count]
+            }
+            RunLoop.main.add(t, forMode: .common)   // keep turning while the menu is open
+            spin = t
+        } else if !spinning {
+            spin?.invalidate()
+            spin = nil
+        }
+        let img = spinning && !Self.spinFrames.isEmpty ? Self.spinFrames[spinFrame % Self.spinFrames.count]
+            : waiting ? Self.pendingIcon : NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
         img?.isTemplate = true
-        img?.accessibilityDescription = tip
         item.button?.image = img
-        item.button?.toolTip = waiting ? "qmd: change detected, re-index soon" : tip
+        item.button?.setAccessibilityLabel(tip)
+        item.button?.title = progress.map { " \($0.percent)%" } ?? ""
+        item.button?.toolTip = waiting ? "qmd: change detected, re-index soon" : progress != nil ? "qmd: \(progressText)" : tip
     }
+
+    /// "embedding 45%" while a pass reports progress.
+    var progressText: String {
+        progress.map { "\($0.step == "embed" ? "embedding" : "updating") \($0.percent)%" } ?? "indexing…"
+    }
+
+    /// The indexing symbol at 12 angles, clockwise, on a square canvas so turning never clips it.
+    static let spinFrames: [NSImage] = {
+        guard let s = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil) else { return [] }
+        let side = max(s.size.width, s.size.height)
+        return (0..<12).map { i in
+            let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+                let t = NSAffineTransform()
+                t.translateX(by: r.midX, yBy: r.midY)
+                t.rotate(byDegrees: -30 * CGFloat(i))
+                t.translateX(by: -r.midX, yBy: -r.midY)
+                t.concat()
+                s.draw(in: NSRect(x: (side - s.size.width) / 2, y: (side - s.size.height) / 2,
+                                  width: s.size.width, height: s.size.height))
+                return true
+            }
+            img.isTemplate = true
+            return img
+        }
+    }()
 
     /// A page with a reload badge, shown while a re-index is scheduled: no single SF Symbol draws both.
     static let pendingIcon: NSImage? = {
@@ -98,13 +138,16 @@ extension App {
         add(server.title, dot: server.color)
 
         let watcher: (title: String, color: NSColor) =
-            indexing ? ("Auto re-index: indexing…", .systemBlue)
+            indexing ? ("Auto re-index: \(progressText)", .systemBlue)
             : !autoIndex ? ("Auto re-index: paused", .systemOrange)
             : watched.isEmpty ? ("Auto re-index: no collection to watch", .systemOrange)
             : ("Auto re-index: watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", .systemGreen)
         add(watcher.title, dot: watcher.color)
         for p in watched {
-            add((p as NSString).lastPathComponent, #selector(openFolder(_:)), indent: 1).representedObject = p
+            add((p as NSString).lastPathComponent, #selector(openPath(_:)), indent: 1).representedObject = p
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            add("Low Power Mode: embedding waits until it ends", dot: .systemOrange)
         }
 
         if autoIndex, !indexing {
@@ -113,8 +156,12 @@ extension App {
         }
 
         // A change seen by the watcher is newer than qmd's "Updated:", which only moves after a pass.
-        if let c = lastChange {
-            add("Last content change: \((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", indent: 1)
+        if !recent.isEmpty {
+            add("Recent changes:")
+            for c in recent {
+                add("\((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", #selector(openPath(_:)),
+                    enabled: FileManager.default.fileExists(atPath: c.path), indent: 1).representedObject = c.path
+            }
         } else if let u = ix.updated {
             add("Index updated \(u)", indent: 0)
         }

@@ -1,11 +1,12 @@
 import AppKit
 import ServiceManagement
+import UserNotifications
 
 /// The menu bar icon's state. Precedence: server down > indexing > warning.
 enum Health { case ok, indexing, warning, down }
 
 /// State, refresh loop, watcher, server and actions. The icon and menu are in Menu.swift.
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var snap = Snapshot()                     // latest probe result
@@ -24,10 +25,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var watched: [String] = []
     var pending: DispatchWorkItem?
     var pendingAt: Date?                      // when the scheduled pass will run
-    var lastChange: (path: String, time: Date)?
+    var recent: [(path: String, time: Date)] = []   // the latest changed paths, newest first
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
     var lastIndex: (time: Date, exit: Int32)?
+    var progress: (step: String, percent: Int)?   // the running pass's qmd step and how far it is
+    var spin: Timer?                          // turns the icon while indexing
+    var spinFrame = 0
 
     var health: Health {
         if !snap.portOpen { return .down }
@@ -40,6 +44,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
+        item.button?.imagePosition = .imageLeft
+        item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        UNUserNotificationCenter.current().delegate = self
+        // Low Power Mode defers embedding (Probe.indexPass): catch up when it ends; a pass with nothing to do is cheap.
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if autoIndex && !ProcessInfo.processInfo.isLowPowerModeEnabled { self.reindex() }
+            self.rebuildIfOpen()
+        }
         updateIcon()
         refresh(full: true)
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
@@ -87,7 +100,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
             let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
             let hits = (0..<min(count, changed.count)).filter { App.triggers(changed[$0], flags[$0], roots: app.watched) }
-            if let i = hits.last { app.changed(changed[i]) }
+            if !hits.isEmpty { app.changed(hits.map { changed[$0] }) }
         }
         guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 2,
@@ -114,8 +127,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) != 0 && path.lowercased().hasSuffix(".md")
     }
 
-    func changed(_ path: String) {
-        lastChange = (path, Date())
+    func changed(_ paths: [String]) {
+        for p in paths {
+            recent.removeAll { $0.path == p }
+            recent.insert((p, Date()), at: 0)
+        }
+        recent = Array(recent.prefix(5))
         schedule()
     }
 
@@ -168,16 +185,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func reindex() {
         pending?.cancel()
         pendingAt = nil
-        if Self.cli { print("index done (exit \(Probe.indexPass())), log: \(indexLog)"); return }
+        if Self.cli { print("index done (exit \(Probe.indexPass().status)), log: \(indexLog)"); return }
         guard !indexing else { dirty = true; return }
         indexing = true
         updateIcon()
         rebuildIfOpen()
         DispatchQueue.global(qos: .utility).async {
-            let status = Probe.indexPass()
+            let r = Probe.indexPass { step, pct in
+                DispatchQueue.main.async {
+                    if let p = self.progress, p == (step, pct) { return }
+                    self.progress = (step, pct)
+                    self.updateIcon()
+                    self.rebuildIfOpen()
+                }
+            }
             DispatchQueue.main.async {
+                if r.status != 0 && (self.lastIndex?.exit ?? 0) == 0 {   // only when it starts failing, not on every pass
+                    let line = Probe.lastLine(r.out)
+                    self.notify("qmd re-index failed", line.isEmpty ? "exit \(r.status)" : line)
+                }
                 self.indexing = false
-                self.lastIndex = (Date(), status)
+                self.progress = nil
+                self.lastIndex = (Date(), r.status)
                 if self.dirty { self.dirty = false; self.reindex() }
                 else { self.updateIcon(); self.refresh(full: true) }
             }
@@ -224,7 +253,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if pendingAt != nil { schedule() }   // a waiting pass now uses the new delay
     }
 
-    @objc func openFolder(_ sender: NSMenuItem) {
+    @objc func openPath(_ sender: NSMenuItem) {
         guard let p = sender.representedObject as? String else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: p))
     }
@@ -244,6 +273,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             alert("Launch at Login failed", error.localizedDescription)
         }
+    }
+
+    // MARK: Notifications
+
+    func notify(_ title: String, _ body: String) {
+        let c = UNUserNotificationCenter.current()
+        c.requestAuthorization(options: [.alert]) { ok, _ in
+            guard ok else { return }
+            let n = UNMutableNotificationContent()
+            n.title = title
+            n.body = body
+            c.add(UNNotificationRequest(identifier: "index-failed", content: n, trigger: nil))
+        }
+    }
+
+    /// Clicking the notification opens the index log.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async { self.openIndexLog(); done() }
     }
 
     // MARK: CLI mode
