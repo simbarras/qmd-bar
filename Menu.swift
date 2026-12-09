@@ -204,9 +204,7 @@ extension App {
         }
 
         let pending = pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
-        if indexing {
-            add("Indexing", dot: .systemBlue, sub: progressText)
-        } else if !autoIndex {
+        if !autoIndex {
             add("Auto re-index paused", dot: .systemOrange)
         } else if watched.isEmpty {
             add("No collection to watch", dot: .systemOrange)
@@ -227,14 +225,15 @@ extension App {
         }
         // One row: last pass · orphan count (nil: no pass yet, or the dry run failed); worst colour wins.
         let failed = (lastIndex?.exit ?? 0) != 0
-        let row = [lastIndex.map { failed ? "Last index failed" : "Last index \(Self.ago($0.time))" },
+        let row = [indexing ? "Indexing" : lastIndex.map { failed ? "Last index failed" : "Last index \(Self.ago($0.time))" },
                    orphans.map { "\($0) orphan\($0 == 1 ? "" : "s")" }].compactMap { $0 }
-        let subs = [lastIndex.flatMap { failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
-                    lastIndex.map { "Took \(Self.secs($0.secs))" },
+        let subs = [indexing ? progressText : nil,
+                    lastIndex.flatMap { !indexing && failed ? "\(Self.ago($0.time)) · exit \($0.exit)" : nil },
+                    indexing ? nil : lastIndex.map { "Took \(Self.secs($0.secs))" },
                     indexing ? "Clean up after this pass" : "Click to re-index and clean up"].compactMap { $0 }
         if !row.isEmpty {
             add(row.joined(separator: " · "), #selector(cleanUp),
-                dot: failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
+                dot: indexing ? .systemBlue : failed ? .systemRed : Self.orphanColor(orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
                 sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
