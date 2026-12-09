@@ -208,9 +208,12 @@ extension App {
             }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
+        let orphans = "\(ix.orphans) orphan\(ix.orphans == 1 ? "" : "s") in the index"
         if ix.orphans > 0 {
-            add("\(ix.orphans) orphan\(ix.orphans == 1 ? "" : "s") in the index", #selector(cleanUp), dot: .systemYellow,
+            add(orphans, #selector(cleanUp), dot: .systemYellow,
                 sub: indexing ? "Clean up after this pass" : "Click to re-index and clean up")
+        } else if ix.error == nil {   // a failed status knows no count
+            add(orphans, dot: .systemGreen)
         }
         if let e = ix.error { add("qmd status failed", dot: .systemRed, sub: e) }
 

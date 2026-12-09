@@ -29,7 +29,7 @@ Every command runs as `qmd …` with your login shell's environment. Nothing els
 | **Restart Server** | `qmd mcp stop`, then `qmd mcp --http --daemon --port <port>` |
 | **Stop Server** | `qmd mcp stop` |
 | **Re-index Now** (⌘R), `--do reindex` | A re-index: `qmd update` (scan the collection folders for new, changed and removed files), then `qmd embed` (compute vectors for what changed; skipped in Low Power Mode). Output goes to the index log |
-| Each status check | `qmd cleanup --dry-run`, which changes nothing: when it would remove orphans (records of deleted files, orphaned content hashes and embedding chunks), Status shows their count |
+| Each status check | `qmd cleanup --dry-run`, which changes nothing: when it would remove orphans (records of deleted files, orphaned content hashes and embedding chunks), Status shows their count (0 when there are none) |
 | Clicking the orphans row, `--do cleanup` | A re-index, then `qmd cleanup` (drop the orphans, clear qmd's cache of LLM responses, compact and vacuum the database) |
 | At launch | A re-index, to catch up on changes made while the app was not running |
 | A `.md` file or folder changes in a watched folder | A re-index, once changes have settled for the Re-index Delay (30 s by default) |
