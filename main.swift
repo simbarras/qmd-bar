@@ -25,6 +25,7 @@ let usage = """
               defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 30, also in the menu)
               defaults write com.simbarras.qmd-bar defaultSearchCollections -array wiki ops
                                                      (collections ticked for search; default: qmd's default ones, also in the menu)
+              defaults write com.simbarras.qmd-bar rerankSearch -bool true   (default false, also in the menu)
     """
 
 if CommandLine.arguments.contains("--help") || CommandLine.arguments.contains("-h") {
@@ -121,7 +122,7 @@ if CommandLine.arguments.contains("--selftest") {
 if let i = CommandLine.arguments.firstIndex(of: "--search") {
     guard i + 1 < CommandLine.arguments.count else { print(usage); exit(2) }   // not a second menu bar app
     let ix = Probe.indexInfo()
-    let r = Probe.search(CommandLine.arguments[i + 1], in: ix.searchDefault, roots: ix.roots)
+    let r = Probe.search(CommandLine.arguments[i + 1], in: ix.searchDefault, rerank: rerankDefault, roots: ix.roots)
     if let e = r.error { print(e); exit(1) }
     for h in r.hits { print("\(h.heading ?? h.title ?? "")\n  \(h.path ?? h.file)") }
     exit(0)

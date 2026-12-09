@@ -280,12 +280,12 @@ enum Probe {
 
     // MARK: Search
 
-    /// The search Claude runs through the MCP `query` tool (keyword + semantic, no rerank: as good on this
-    /// vault and 5× faster), sent to the running server's REST `/query`, where the models are already loaded.
-    /// No collections (not known yet): the server searches its default ones.
-    static func search(_ q: String, in collections: [String], roots: [String: String]) -> (hits: [Hit], error: String?) {
+    /// The search Claude runs through the MCP `query` tool (keyword + semantic, reranked or not: without is
+    /// about as good on this vault and 5× faster), sent to the running server's REST `/query`, where the models
+    /// are already loaded. No collections (not known yet): the server searches its default ones.
+    static func search(_ q: String, in collections: [String], rerank: Bool, roots: [String: String]) -> (hits: [Hit], error: String?) {
         var params: [String: Any] = ["searches": [["type": "lex", "query": q], ["type": "vec", "query": q]],
-                                     "limit": 10, "rerank": false]
+                                     "limit": 10, "rerank": rerank]
         if !collections.isEmpty { params["collections"] = collections }
         let body = try! JSONSerialization.data(withJSONObject: params)
         let r = run("/usr/bin/curl", ["-sS", "--max-time", "120", "-H", "Content-Type: application/json",

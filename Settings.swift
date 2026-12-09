@@ -28,5 +28,12 @@ var defaultCollections: [String]? {
     set { prefs.set(newValue, forKey: "defaultSearchCollections") }
 }
 
+/// Search with qmd's reranker when the app starts (Rerank by Default menu; the Rerank box by the search
+/// field changes it until relaunch). Off by default: about as good on a small vault and 5× faster.
+var rerankDefault: Bool {
+    get { prefs.bool(forKey: "rerankSearch") }
+    set { prefs.set(newValue, forKey: "rerankSearch") }
+}
+
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"

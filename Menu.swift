@@ -143,9 +143,16 @@ extension App {
             pills.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             pills.target = self
             pills.action = #selector(tick(_:))
+            rerankBox.controlSize = .small
+            rerankBox.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            rerankBox.target = self
+            rerankBox.action = #selector(toggleRerank(_:))
+            rerankBox.sizeToFit()
+            rerankBox.setFrameOrigin(NSPoint(x: 14, y: 33))
             let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 56))
             v.autoresizingMask = .width
             v.addSubview(pills)
+            v.addSubview(rerankBox)
             v.addSubview(field)
             searchItem.view = v
         }
@@ -156,11 +163,13 @@ extension App {
             for (k, n) in names.enumerated() { pills.setLabel(n, forSegment: k) }
             pills.sizeToFit()
             pills.setFrameOrigin(NSPoint(x: 14, y: 31))
+            rerankBox.setFrameOrigin(NSPoint(x: pills.frame.maxX + 10, y: pills.frame.midY - rerankBox.frame.height / 2))
             // Many collections widen the menu to fit the pills; the field follows (autoresizingMask .width).
-            searchItem.view?.setFrameSize(NSSize(width: max(320, pills.frame.maxX + 14), height: 56))
+            searchItem.view?.setFrameSize(NSSize(width: max(320, rerankBox.frame.maxX + 14), height: 56))
         }
         let on = searchIn
         for (k, n) in names.enumerated() { pills.setSelected(on.contains(n), forSegment: k) }
+        rerankBox.state = rerank ? .on : .off
         field.placeholderString = on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")
         if searchItem.menu == nil { menu.addItem(searchItem) }
         if searching { add("Searching…", icon: "ellipsis.circle", enabled: false) }
@@ -290,6 +299,7 @@ extension App {
         }
         let d = ix.searchDefault
         add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), icon: "magnifyingglass", to: settings).submenu = defaultMenu
+        add("Rerank by Default", #selector(toggleRerankDefault), icon: "arrow.up.arrow.down", to: settings).state = rerankDefault ? .on : .off
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off

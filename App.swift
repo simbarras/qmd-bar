@@ -40,6 +40,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     let field = NSSearchField()
     let pills = NSSegmentedControl()          // a toggle per collection, above the field
     var ticked: [String]?                     // collections ticked; nil: the default ones
+    let rerankBox = NSButton(checkboxWithTitle: "Rerank", target: nil, action: nil)   // right of the pills
+    var reranking: Bool?                      // the box; nil: rerankDefault
+    var rerank: Bool { reranking ?? rerankDefault }
     var query = ""                            // the search whose results are shown
     var hits: [Hit] = []
     var searching = false
@@ -302,6 +305,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         search(field)
     }
 
+    /// The Rerank box by the search field: the shown search runs again.
+    @objc func toggleRerank(_ sender: NSButton) {
+        reranking = sender.state == .on
+        search(field)
+    }
+
+    /// Rerank by Default (Settings): the box follows.
+    @objc func toggleRerankDefault() {
+        rerankDefault.toggle()
+        reranking = nil
+        search(field)
+    }
+
     /// Default Search: toggle a collection, or back to qmd's default ones; the pills follow.
     @objc func setDefaultCollection(_ sender: NSMenuItem) {
         if let c = sender.representedObject as? String {
@@ -324,9 +340,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         searching = !query.isEmpty && searchError == nil
         rebuildIfOpen()
         guard searching else { return }
-        let q = query, roots = snap.index.roots
+        let q = query, roots = snap.index.roots, rr = rerank
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = Probe.search(q, in: cols, roots: roots)
+            let r = Probe.search(q, in: cols, rerank: rr, roots: roots)
             DispatchQueue.main.async {
                 guard q == self.query else { return }   // a newer search replaced this one
                 self.searching = false
