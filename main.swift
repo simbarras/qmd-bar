@@ -381,6 +381,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var title = "qmd"
         if let d = ix.docs { title += "  ·  \(d) docs" }
         if let v = ix.vectors { title += "  ·  \(v) vectors" }
+        if let z = ix.size { title += "  ·  \(z)" }
         header.attributedTitle = NSAttributedString(string: title,
             attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
         header.isEnabled = false
@@ -399,55 +400,57 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : watched.isEmpty ? ("Auto re-index: no collection to watch", .systemOrange)
             : ("Auto re-index: watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", .systemGreen)
         add(watcher.0, dot: watcher.1)
+        for p in watched {
+            add((p as NSString).lastPathComponent, #selector(openFolder(_:)), indent: 1).representedObject = p
+        }
 
         if autoIndex, !indexing {
             add(pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
-                ?? "Re-index \(Self.duration(settle)) after the last change", indent: 1)
-        }
-        if let c = lastChange {
-            add("Last change: \((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", indent: 1)
-        }
-        for p in watched {
-            add((p as NSString).abbreviatingWithTildeInPath, #selector(openFolder(_:)), indent: 1).representedObject = p
+                ?? "No change detected", indent: 0)
         }
 
         if let last = lastIndex {
             let ok = last.exit == 0
             add("Last index: \(Self.shortTime(last.time))" + (ok ? "" : " · failed (exit \(last.exit))"),
-                dot: ok ? nil : .systemRed, indent: 1)
+                dot: ok ? nil : .systemRed, indent: 0)
         }
-        if let u = ix.updated {
-            add("Last content change \(u)" + (ix.size.map { " · \($0)" } ?? ""), indent: 1)
+        // A change seen by the watcher is newer than qmd's "Updated:", which only moves after a pass.
+        if let c = lastChange {
+            add("Last content change: \((c.path as NSString).lastPathComponent) · \(Self.shortTime(c.time, seconds: true))", indent: 1)
+        } else if let u = ix.updated {
+            add("Last content change \(u)", indent: 0)
         }
         if !ix.collections.isEmpty {
-            add(ix.collections.map { "\($0.0) \($0.1)" }.joined(separator: " · "), indent: 1)
+            add(ix.collections.map { "\($0.0) \($0.1)" }.joined(separator: " · "), indent: 0)
         }
         for n in ix.notes { add(n, dot: .systemYellow, indent: 1) }
-        if let e = ix.error { add("qmd status: \(e)", dot: .systemRed, indent: 1) }
+        if let e = ix.error { add("qmd status: \(e)", dot: .systemRed, indent: 0) }
 
-        // Actions
+        // Actions and Settings submenus; the status above stays in the top-level menu.
         menu.addItem(.separator())
-        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", enabled: !indexing)
-        add("Restart Server", #selector(restartServer))
-        add("Restart All", #selector(restartAll))
-        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex))
-        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer))
+        let actions = NSMenu()
+        add("Actions").submenu = actions
+        add(indexing ? "Indexing…" : "Re-index Now", #selector(reindex), key: "r", enabled: !indexing, to: actions)
+        add("Restart Server", #selector(restartServer), to: actions)
+        add("Restart All", #selector(restartAll), to: actions)
+        add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), to: actions)
+        add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), to: actions)
         let delayMenu = NSMenu()
         for d in delays {
             let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
             i.representedObject = d
             i.state = d == settle ? .on : .off
         }
-        add("Re-index Delay: \(Self.duration(settle))").submenu = delayMenu
+        add("Re-index Delay: \(Self.duration(settle))", to: actions).submenu = delayMenu
 
-        menu.addItem(.separator())
-        add("Open Index Log", #selector(openIndexLog))
-        add("Open Server Log", #selector(openServerLog))
-
-        menu.addItem(.separator())
-        let login = add("Launch at Login", #selector(toggleLogin))
+        let settings = NSMenu()
+        add("Settings").submenu = settings
+        add("Open Index Log", #selector(openIndexLog), to: settings)
+        add("Open Server Log", #selector(openServerLog), to: settings)
+        settings.addItem(.separator())
+        let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q").target = NSApp
+        add("Quit QMD Bar", #selector(NSApplication.terminate(_:)), key: "q", to: settings).target = NSApp
     }
 
     static func shortTime(_ d: Date, seconds: Bool = false) -> String {
@@ -606,11 +609,16 @@ if CommandLine.arguments.contains("--print") {
     a.watched = a.snap.index.paths
     a.build()
     print("icon: \(a.health)")
-    for i in a.menu.items {
-        let mark = i.image != nil ? "● " : i.state == .on ? "✓ " : ""
-        print(i.isSeparatorItem ? "—" : String(repeating: "  ", count: i.indentationLevel) + mark + i.title
-              + (i.isEnabled ? "" : "  [disabled]"))
+    func dump(_ m: NSMenu, _ depth: Int) {
+        for i in m.items {
+            let mark = i.image != nil ? "● " : i.state == .on ? "✓ " : ""
+            print(String(repeating: "  ", count: depth) + (i.isSeparatorItem ? "—"
+                  : String(repeating: "  ", count: i.indentationLevel) + mark + i.title
+                  + (i.submenu != nil ? " ▸" : "") + (i.isEnabled ? "" : "  [disabled]")))
+            if let sub = i.submenu { dump(sub, depth + 1) }
+        }
     }
+    dump(a.menu, 0)
     NSStatusBar.system.removeStatusItem(a.item)
     exit(0)
 }

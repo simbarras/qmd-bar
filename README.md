@@ -3,7 +3,7 @@
 A macOS menu bar app that keeps [qmd](https://github.com/tobi/qmd) running for you:
 
 - **MCP server**: starts `qmd mcp --http --daemon` at launch (`http://localhost:8181/mcp`) and starts it again if it stops.
-- **Auto re-index**: watches the folder of every qmd collection and runs `qmd update` then `qmd embed` once markdown changes have settled (30 s by default, pick 10 s to 10 min under **Re-index Delay** in the menu). The menu shows the watched folders (click to open), the last changed file and a countdown to the next pass. It also runs one pass at launch to catch up.
+- **Auto re-index**: watches the folder of every qmd collection and runs `qmd update` then `qmd embed` once markdown changes have settled (30 s by default, pick 10 s to 10 min under **Actions › Re-index Delay**). The menu shows the watched folders (click to open), the last changed file and a countdown to the next pass. It also runs one pass at launch to catch up.
 - **Status**: docs, vectors, collections and pending work from `qmd status`.
 
 Requirements: macOS 13+, and `qmd` on your login shell's PATH (the app reads your shell's environment, so Homebrew, nvm and bun installs all work). Add your folders with `qmd collection add` first.
@@ -15,7 +15,7 @@ Requirements: macOS 13+, and `qmd` on your login shell's PATH (the app reads you
 | magnifier + ! | auto re-index paused, last pass failed, or `qmd status` failed |
 | triangle + ! | server down |
 
-Menu: **Re-index Now** (⌘R), **Restart Server**, **Restart All**, **Pause/Resume Auto Re-index**, **Stop/Start Server**, **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`), **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`), **Launch at Login**. The server is a qmd daemon, so it keeps serving after you quit the app.
+Menu: the status on top, then two submenus. **Actions**: **Re-index Now** (⌘R), **Restart Server**, **Restart All**, **Pause/Resume Auto Re-index**, **Stop/Start Server**, **Re-index Delay**. **Settings**: **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`), **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`), **Launch at Login**, **Quit**. The server is a qmd daemon, so it keeps serving after you quit the app.
 
 ## Install
 
