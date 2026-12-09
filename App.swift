@@ -263,6 +263,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         serverCommand([["mcp", "stop"], startCommand])
     }
 
+    /// Watching row: tick or untick a collection for the watcher.
+    @objc func toggleWatch(_ sender: NSMenuItem) {
+        guard let c = sender.representedObject as? String else { return }
+        unwatchedCollections = unwatchedCollections.contains(c) ? unwatchedCollections.filter { $0 != c } : unwatchedCollections + [c]
+        watch(snap.index.paths)
+    }
+
     @objc func toggleAutoIndex() {
         autoIndex.toggle()
         if autoIndex { reindex() } else { pending?.cancel(); pendingAt = nil }

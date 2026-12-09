@@ -28,6 +28,12 @@ var defaultCollections: [String]? {
     set { prefs.set(newValue, forKey: "defaultSearchCollections") }
 }
 
+/// Collections the watcher skips (Watching row's submenu); a new collection is watched.
+var unwatchedCollections: [String] {
+    get { prefs.stringArray(forKey: "unwatchedCollections") ?? [] }
+    set { prefs.set(newValue, forKey: "unwatchedCollections") }
+}
+
 /// Search with qmd's reranker when the app starts (Rerank by Default menu; the Rerank box by the search
 /// field changes it until relaunch). Off by default: about as good on a small vault and 5× faster.
 var rerankDefault: Bool {

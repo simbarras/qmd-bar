@@ -216,15 +216,20 @@ extension App {
             i.state = d == settle ? .on : .off
         }
         add("Re-index Delay: \(Self.duration(settle))", icon: "timer", to: watching).submenu = delayMenu
-        if !watched.isEmpty { watching.addItem(.separator()) }
-        for p in watched {
-            add((p as NSString).lastPathComponent, #selector(openPath(_:)), icon: "folder", to: watching).representedObject = p
+        // A collection per row, ticked if watched; opening its folder is the Index row's job.
+        let cols = ix.collections.filter { ix.roots[$0.name] != nil }
+        let watchedCols = cols.filter { !unwatchedCollections.contains($0.name) }
+        if !cols.isEmpty { watching.addItem(.separator()) }
+        for c in cols {
+            let i = add(c.name, #selector(toggleWatch(_:)), to: watching)
+            i.representedObject = c.name
+            i.state = watchedCols.contains { $0.name == c.name } ? .on : .off
         }
         let watchRow: NSMenuItem
         if !autoIndex { watchRow = add("Auto re-index paused", dot: .systemOrange) }
         else if watched.isEmpty { watchRow = add("No collection to watch", dot: .systemOrange) }
         else {
-            watchRow = add("Watching \(watched.count) folder\(watched.count == 1 ? "" : "s")", dot: pending == nil ? .systemGreen : .systemBlue,
+            watchRow = add("Watching \(watchedCols.count) collection\(watchedCols.count == 1 ? "" : "s")", dot: pending == nil ? .systemGreen : .systemBlue,
                            sub: pending ?? "No change detected")
         }
         watchRow.submenu = watching

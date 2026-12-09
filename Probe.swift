@@ -10,13 +10,18 @@ struct IndexInfo {
     var collections: [(name: String, files: Int, updated: String?, pattern: String?)] = []
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
-    var paths: [String] = []                  // collection folders, for the watcher
     var error: String?
 }
 
 extension IndexInfo {
     /// The collections a search starts with: the Default Search setting, else qmd's own default ones.
     var searchDefault: [String] { collections.map(\.name).filter((defaultCollections ?? included).contains) }
+    /// The folders to watch: each ticked collection's pattern folder, so collections sharing a root stay apart.
+    /// shortcut: a change in a sub-folder of a ticked one triggers even if only an unticked collection holds it; filter by pattern if that matters.
+    var paths: [String] {
+        Array(Set(collections.filter { !unwatchedCollections.contains($0.name) }
+            .compactMap { c in roots[c.name].map { Probe.folder($0, pattern: c.pattern) } })).sorted()
+    }
 }
 
 /// A search result as the server's `/query` returns it; `path` (on disk) is filled from the collection roots.
@@ -180,7 +185,6 @@ enum Probe {
             info.roots[name] = c.root
             if c.included { info.included.append(name) }
         }
-        info.paths = Array(Set(info.roots.values)).sorted()   // collections often share a folder
         return info
     }
 
