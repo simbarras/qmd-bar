@@ -67,6 +67,9 @@ if CommandLine.arguments.contains("--selftest") {
     let dry = "Dry run — no changes made.\n\nWould clear 7 cached API responses\nWould remove 3 orphaned embedding chunks\n"
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
+    check([App.orphanColor(0, vectors: 0), App.orphanColor(73, vectors: 1468), App.orphanColor(74, vectors: 1468),
+           App.orphanColor(294, vectors: 1468), App.orphanColor(3, vectors: 0)]
+          == [.systemGreen, .systemGreen, .systemOrange, .systemRed, .systemRed], "orphan colour")
     check(Probe.orphans("Would clear 0 cached API responses\n\u{1b}[2mNo orphaned embeddings to remove\u{1b}[0m\n") == 0, "orphans: none")
     // `qmd collection show <name>`: the folder to watch, and whether qmd searches it by default
     let show = Probe.collection("Collection: ops\n  Path:     /v/ops notes\n  Pattern:  **/*.md\n  Include:  yes (default)\n  Contexts: 1\n")

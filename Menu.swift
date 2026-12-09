@@ -226,7 +226,7 @@ extension App {
                     dirty ? (indexing ? "Clean up after this pass" : "Click to re-index and clean up") : nil].compactMap { $0 }
         if !row.isEmpty {
             add(row.joined(separator: " · "), dirty ? #selector(cleanUp) : failed ? #selector(openIndexLog) : nil,
-                dot: failed ? .systemRed : dirty ? .systemYellow : .systemGreen,
+                dot: failed ? .systemRed : Self.orphanColor(ix.orphans ?? 0, vectors: ix.vectors ?? ix.docs ?? 0),
                 sub: subs.isEmpty ? nil : subs.joined(separator: " · ")).toolTip = lastIndex.map { Self.shortTime($0.time) }
         }
         for n in ix.notes { add(n, dot: .systemYellow) }
@@ -303,6 +303,13 @@ extension App {
         f.unitsStyle = .short
         f.allowedUnits = [.hour, .minute, .second]
         return f.string(from: s) ?? "\(Int(s)) s"
+    }
+
+    /// Orphans as a share of the vectors: dead rows vector search still scans, and that can crowd out real hits.
+    /// Under 5 % fine, under 20 % worth a clean-up, else red.
+    static func orphanColor(_ orphans: Int, vectors: Int) -> NSColor {
+        let share = Double(orphans) / Double(max(vectors, 1))
+        return share < 0.05 ? .systemGreen : share < 0.2 ? .systemOrange : .systemRed
     }
 
     static func ago(_ d: Date) -> String {
