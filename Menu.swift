@@ -33,7 +33,6 @@ extension App {
         img?.isTemplate = true
         item.button?.image = img
         item.button?.setAccessibilityLabel(tip)
-        item.button?.contentTintColor = [.indexing: NSColor.systemBlue, .warning: .systemOrange, .down: .systemRed][health]
         item.button?.title = progress.map { " \($0.percent)%" } ?? ""
         item.button?.toolTip = waiting ? "qmd: change detected, re-index soon" : progress != nil ? "qmd: \(progressText)" : tip
     }
