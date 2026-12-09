@@ -96,7 +96,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
                     self.started = true
                     if autoIndex { self.reindex() }   // catch up on changes made while we were not running
                 }
-                if serverEnabled && !s.serverUp && Date().timeIntervalSince(self.lastStart) > 30 {
+                // Down on two probes in a row (or at launch): one slow /health must not kill a working server.
+                if serverEnabled && !s.serverUp && !previous.serverUp && Date().timeIntervalSince(self.lastStart) > 30 {
                     self.startServer()
                 }
                 self.updateIcon()
@@ -195,9 +196,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     let startCommand = ["mcp", "--http", "--daemon", "--port", "\(port)"]
 
     // Stops first: a hung server (port open, /health failing) makes qmd refuse to start; `qmd mcp stop` exits 0 when none runs.
-    func startServer() {
+    func startServer(quiet: Bool = true) {
         lastStart = Date()
-        serverCommand([["mcp", "stop"], startCommand], quiet: true)
+        serverCommand([["mcp", "stop"], startCommand], quiet: quiet)
     }
 
     // MARK: Actions (menu items; `--do` calls the same methods)
@@ -261,8 +262,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     @objc func restartServer() {
         serverEnabled = true
-        lastStart = Date()
-        serverCommand([["mcp", "stop"], startCommand])
+        startServer(quiet: false)
     }
 
     /// Watching row: tick or untick a collection for the watcher.
@@ -365,7 +365,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     /// Return in the search field opens the top result and closes the menu; before results arrive it just searches.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        guard sel == #selector(NSResponder.insertNewline(_:)), let p = hits.first?.path,
+        // The field sends its search after a pause: text typed since then still has the old query's hits.
+        guard sel == #selector(NSResponder.insertNewline(_:)),
+              field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == query, let p = hits.first?.path,
               FileManager.default.fileExists(atPath: p) else { return false }
         NSWorkspace.shared.open(URL(fileURLWithPath: p))
         menu.cancelTracking()

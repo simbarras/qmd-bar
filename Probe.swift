@@ -343,7 +343,7 @@ enum Probe {
         var found: String?, fenced = false
         for l in text.components(separatedBy: "\n").prefix(line) {
             if l.hasPrefix("```") || l.hasPrefix("~~~") { fenced.toggle() }
-            else if !fenced, let m = match(#"^#{1,6}\s+(.+?)[\s#]*$"#, l) { found = m[1] }
+            else if !fenced, l.hasPrefix("#"), let m = match(#"^#{1,6}\s+(.+?)[\s#]*$"#, l) { found = m[1] }
         }
         return found
     }
