@@ -200,7 +200,7 @@ extension App {
         server.addItem(.separator())
         add("Open Server Log", #selector(openServerLog), icon: "terminal", to: server)
         let serverRow: NSMenuItem
-        if s.serverUp { serverRow = add("Server running", dot: .systemGreen, sub: serverURL) }
+        if s.serverUp { serverRow = add("Server running", dot: .systemGreen, sub: [serverURL, s.index.version.map { "qmd \($0)" }].compactMap { $0 }.joined(separator: " · ")) }
         else if !serverEnabled { serverRow = add("Server stopped", dot: .systemRed) }
         else if let e = serverError { serverRow = add("Server down", dot: .systemRed, sub: e) }
         else { serverRow = add("Server starting…", dot: .systemOrange) }

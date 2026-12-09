@@ -11,6 +11,7 @@ struct IndexInfo {
     var roots: [String: String] = [:]         // collection name → folder, to open search results
     var included: [String] = []               // collections qmd searches when none are named
     var error: String?
+    var version: String?                      // "2.9.0" from `qmd --version`: the installed qmd, the one a restart runs
 }
 
 extension IndexInfo {
@@ -177,6 +178,7 @@ enum Probe {
             return info
         }
         var info = parse(r.out)
+        info.version = match(#"(\d+\.\d+\.\d+\S*)"#, qmd(["--version"]).out)?[1]
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`; a failure sets error, so the watcher keeps its folders
         for name in info.collections.map(\.name) {
             let r = qmd(["collection", "show", name])
