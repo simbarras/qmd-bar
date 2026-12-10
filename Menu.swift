@@ -147,11 +147,21 @@ extension App {
             rerankBox.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             rerankBox.target = self
             rerankBox.action = #selector(toggleRerank(_:))
+            modes.trackingMode = .selectOne
+            modes.controlSize = .small
+            modes.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            modes.segmentCount = searchModes.count
+            for (k, m) in searchModes.enumerated() { modes.setLabel(m.key, forSegment: k) }
+            modes.target = self
+            modes.action = #selector(setMode(_:))
+            modes.sizeToFit()
+            modes.setFrameOrigin(NSPoint(x: 14, y: 31))
             rerankBox.sizeToFit()
-            rerankBox.setFrameOrigin(NSPoint(x: 14, y: 33))
-            let v = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 56))
+            rerankBox.setFrameOrigin(NSPoint(x: modes.frame.maxX + 10, y: 33))
+            let v = NSView(frame: NSRect(x: 0, y: 0, width: max(320, rerankBox.frame.maxX + 14), height: 56))
             v.autoresizingMask = .width
             v.addSubview(pills)
+            v.addSubview(modes)
             v.addSubview(rerankBox)
             v.addSubview(field)
             searchItem.view = v
@@ -163,19 +173,24 @@ extension App {
             for (k, n) in names.enumerated() { pills.setLabel(n, forSegment: k) }
             pills.sizeToFit()
             pills.setFrameOrigin(NSPoint(x: 14, y: 31))
-            rerankBox.setFrameOrigin(NSPoint(x: pills.frame.maxX + 10, y: pills.frame.midY - rerankBox.frame.height / 2))
+            modes.setFrameOrigin(NSPoint(x: pills.frame.maxX + 10, y: 31))
+            rerankBox.setFrameOrigin(NSPoint(x: modes.frame.maxX + 10, y: modes.frame.midY - rerankBox.frame.height / 2))
             // Many collections widen the menu to fit the pills; the field follows (autoresizingMask .width).
             searchItem.view?.setFrameSize(NSSize(width: max(320, rerankBox.frame.maxX + 14), height: 56))
         }
         let on = searchIn
         for (k, n) in names.enumerated() { pills.setSelected(on.contains(n), forSegment: k) }
+        modes.selectedSegment = searchModes.firstIndex { $0.value == searchTypes } ?? -1
         rerankBox.state = rerank ? .on : .off
-        field.placeholderString = on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")
+        field.placeholderString = (on.isEmpty ? "Search notes" : "Search " + on.joined(separator: ", ")) + (hotKey.code < 0 ? "" : "  (\(hotKeyLabel))")
         if searchItem.menu == nil { menu.addItem(searchItem) }
         if searching { add("Searching…", icon: "ellipsis.circle", enabled: false) }
         if let e = searchError { add(e, dot: .systemRed, enabled: false) }
         if !query.isEmpty && !searching && searchError == nil && hits.isEmpty { add("No results", icon: "questionmark.circle", enabled: false) }
-        if !hits.isEmpty { section("Results" + (searchTime.map { " · " + Self.secs($0) } ?? "")) }
+        if !hits.isEmpty {   // a new search clears the hits, so `rerank` is the shown one's
+            let by = rerank ? " · reranked" + (ix.models["rerank"].map { " by " + $0 } ?? "") : ""
+            section("Results" + (searchTime.map { " · " + Self.secs($0) } ?? "") + by)
+        }
         for h in hits {
             let rel = h.rel ?? h.file
             let file = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -195,6 +210,8 @@ extension App {
         section("Status")
         let server = NSMenu()
         add("Copy URL", #selector(copyServerURL), icon: "doc.on.doc", to: server)
+        add("Copy for Claude Code", #selector(copyClaudeCode), icon: "terminal", to: server)
+        add("Copy for Claude Desktop", #selector(copyClaudeDesktop), icon: "curlybraces", to: server)
         add("Restart Server", #selector(restartServer), icon: "arrow.counterclockwise", to: server)
         add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), icon: serverEnabled ? "stop.circle" : "play.circle", to: server)
         server.addItem(.separator())
@@ -262,16 +279,22 @@ extension App {
         section(embedModel.map { "Indexed by \($0)" } ?? "Index")
         let totals = [ix.docs.map { "\($0) docs" }, ix.vectors.map { "\($0) vectors" }, ix.size].compactMap { $0 }
         let counts = ix.collections.map { "\($0.name) \($0.files)" }
-        let collections = NSMenu()   // a collection's folder in Finder, with its own count and update time
+        let collections = NSMenu()   // a collection's folder in Finder, with its own count and update time; Option: remove it
         for c in ix.collections {
             let root = ix.roots[c.name]
             add(c.name, #selector(openPath(_:)), icon: "folder",
                 sub: ["\(c.files) files", c.updated.map { "updated \($0)" }, c.pattern].compactMap { $0 }.joined(separator: " · "),
                 enabled: root != nil, to: collections).representedObject = root.map { Probe.folder($0, pattern: c.pattern) }
+            let r = add("Remove \(c.name)…", #selector(removeCollection(_:)), icon: "trash", sub: "Drop its documents from the index", to: collections)
+            r.representedObject = c.name
+            r.isAlternate = true
+            r.keyEquivalentModifierMask = .option
         }
-        let indexRow = add(totals.isEmpty ? "No index" : totals.joined(separator: " · "), icon: "books.vertical",
-                           sub: counts.isEmpty ? nil : counts.joined(separator: " · "))
-        if !ix.collections.isEmpty { indexRow.submenu = collections }
+        if !ix.collections.isEmpty { collections.addItem(.separator()) }
+        add("Add Folder…", #selector(addFolder), icon: "folder.badge.plus", to: collections)
+        add("Contexts…", #selector(showContexts), icon: "text.bubble", sub: "What each folder holds, sent with its hits", to: collections)
+        add(totals.isEmpty ? "No index" : totals.joined(separator: " · "), icon: "books.vertical",
+            sub: counts.isEmpty ? nil : counts.joined(separator: " · ")).submenu = collections
 
         if !recent.isEmpty {
             section("Recent Changes")
@@ -301,9 +324,13 @@ extension App {
         let d = ix.searchDefault
         add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), icon: "magnifyingglass", to: settings).submenu = defaultMenu
         add("Rerank by Default", #selector(toggleRerankDefault), icon: "arrow.up.arrow.down", to: settings).state = rerankDefault ? .on : .off
-        // The models a search runs (lex needs none; the typed lex + vec query skips qmd's expansion model)
-        add("Search Model: " + (ix.models["embed"] ?? "qmd's default"), icon: "cpu", sub: "Embeds the query for vector search", enabled: false, to: settings)
-        add("Rerank Model: " + (ix.models["rerank"] ?? "qmd's default"), icon: "cpu", sub: "Reorders the results when Rerank is ticked", enabled: false, to: settings)
+        let keyMenu = NSMenu()
+        for (code, mods) in hotKeys {
+            let i = add(keyLabel(code, mods), #selector(setHotKey(_:)), to: keyMenu)
+            i.representedObject = [code, mods]
+            i.state = (code, mods) == hotKey ? .on : .off
+        }
+        add("Search Hotkey: \(hotKeyLabel)", icon: "keyboard", to: settings).submenu = keyMenu
         settings.addItem(.separator())
         let login = add("Launch at Login", #selector(toggleLogin), to: settings)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off

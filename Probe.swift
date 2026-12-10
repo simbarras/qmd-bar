@@ -94,6 +94,20 @@ enum Probe {
         return status == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
+    /// qmd's absolute path on the login shell's PATH ("qmd" if not found).
+    static var qmdPath: String {
+        (env["PATH"] ?? "").split(separator: ":").map { "\($0)/qmd" }
+            .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "qmd"
+    }
+
+    /// The `"qmd": {…}` entry to paste under `mcpServers` in claude_desktop_config.json: qmd's stdio server. Claude
+    /// Desktop launches it with a bare PATH, so the absolute qmd and the login PATH (its `#!/usr/bin/env node`).
+    static func desktopEntry(qmd: String, path: String) -> String {
+        let entry: [String: Any] = ["qmd": ["command": qmd, "args": ["mcp"], "env": ["PATH": path]]]
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: entry, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+        return String(json.dropFirst(2).dropLast(2))   // without the outer "{\n" … "\n}"
+    }
+
     static var serverLog: String {
         "\(env["XDG_CACHE_HOME"] ?? "\(home)/.cache")/qmd/mcp.log"
     }
@@ -171,6 +185,10 @@ enum Probe {
         s.split(separator: "\n").last.map(String.init) ?? ""
     }
 
+    /// qmd's config (collections, contexts, models), where qmd looks for it.
+    static let configFile = (env["QMD_CONFIG_DIR"] ?? env["XDG_CONFIG_HOME"].map { $0 + "/qmd" }
+        ?? (env["HOME"] ?? NSHomeDirectory()) + "/.config/qmd") + "/index.yml"
+
     static func indexInfo() -> IndexInfo {
         let r = qmd(["status"])
         guard r.status == 0 else {
@@ -181,8 +199,7 @@ enum Probe {
         var info = parse(r.out)
         info.version = match(#"(\d+\.\d+\.\d+\S*)"#, qmd(["--version"]).out)?[1]
         // The models qmd runs: its config's `models:` block, where qmd looks for it (no qmd command prints them without downloading)
-        let dir = env["QMD_CONFIG_DIR"] ?? env["XDG_CONFIG_HOME"].map { $0 + "/qmd" } ?? (env["HOME"] ?? NSHomeDirectory()) + "/.config/qmd"
-        info.models = models((try? String(contentsOfFile: dir + "/index.yml", encoding: .utf8)) ?? "", env: env)
+        info.models = models((try? String(contentsOfFile: configFile, encoding: .utf8)) ?? "", env: env)
         // Folders to watch: "  Path:     /Users/…/notes" from `qmd collection show <name>`; a failure sets error, so the watcher keeps its folders
         for name in info.collections.map(\.name) {
             let r = qmd(["collection", "show", name])
@@ -241,6 +258,18 @@ enum Probe {
             }
         }
         return info
+    }
+
+    /// A collection name for a folder (Add Folder…): its name, lowercased and folded to the letters, digits, `-` and `_`
+    /// qmd's names allow, with `-2`, `-3`… if taken ("/x/Café Notes" → "cafe-notes"; checked by `--selftest`).
+    static func collectionName(_ folder: String, taken: [String]) -> String {
+        let n = (folder as NSString).lastPathComponent.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .lowercased().replacingOccurrences(of: "[^a-z0-9_-]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let base = n.isEmpty ? "root" : n   // qmd's own fallback for "/"
+        var name = base, k = 1
+        while taken.contains(name) { k += 1; name = "\(base)-\(k)" }
+        return name
     }
 
     /// The folder a collection's pattern names before its first wildcard ("Notes/**/*.md" → root/Notes), else the root:
@@ -308,13 +337,61 @@ enum Probe {
         return (r, model)
     }
 
+    // MARK: Contexts
+
+    /// The Contexts window's trees: the global context (a lone root, collection "*"), then each collection's indexed files (`qmd ls <name>`: exactly what its pattern takes, even
+    /// when collections share a folder) and the contexts `qmd context list` shows; the error of the first failing command.
+    static func contextTrees(_ names: [String]) -> (trees: [ContextNode], error: String?) {
+        let list = qmd(["context", "list"])
+        guard list.status == 0 else { return ([], "qmd context list: \(lastLine(list.out))") }
+        let all = contexts(list.out)
+        var error: String?
+        let global = all["*"]?["/"]
+        let trees = [ContextNode.tree("*", files: [], contexts: all["*"] ?? [:], global: nil)] + names.map { name -> ContextNode in
+            let r = qmd(["ls", name])
+            if r.status != 0 { error = error ?? "qmd ls \(name): \(lastLine(r.out))" }
+            return ContextNode.tree(name, files: listed(r.out), contexts: all[name] ?? [:], global: global)
+        }
+        return (trees, error)
+    }
+
+    /// `qmd context list` as collection → its key in qmd's config, as written there ("/Notes", "Notes/", "/" or "" the
+    /// collection itself) → its context; the global context is under "*" (checked by `--selftest`).
+    /// shortcut: a context with line breaks keeps its first line (qmd lists the rest unindented); read index.yml if that matters.
+    static func contexts(_ out: String) -> [String: [String: String]] {
+        var all: [String: [String: String]] = [:], coll: String?, path: String?
+        for line in out.split(separator: "\n").map(String.init) {
+            if let m = match(#"^    (.+)$"#, line), let c = coll, let p = path { all[c, default: [:]][p] = m[1]; path = nil }
+            else if let m = match(#"^  (\S.*)$"#, line) { path = m[1] == "/ (root)" ? "" : m[1] }
+            else if let m = match(#"^(\S+)$"#, line) { coll = m[1]; path = nil }
+        }
+        return all
+    }
+
+    /// Set the context of `key` (as `ContextNode.key`) in a collection, replacing its text, or remove it when `text` is
+    /// empty; qmd's error if it fails. `qmd://c/<key>` keeps the key as is ("qmd://c//Notes" is "/Notes"), so an edit
+    /// replaces the entry instead of adding a twin; `--` lets the text start with "-". The global context (collection "*")
+    /// is qmd's `/` form.
+    /// shortcut: a "?" in the key is read by qmd as a query string; quote it if a folder name ever has one.
+    static func setContext(_ collection: String, key: String, to text: String) -> String? {
+        let url = collection == "*" ? "/" : "qmd://\(collection)/\(key)"
+        let r = qmd(text.isEmpty ? ["context", "rm", "--", url] : ["context", "add", "--", url, text])
+        return r.status == 0 ? nil : "qmd context \(text.isEmpty ? "rm" : "add"): \(lastLine(r.out))"
+    }
+
+    /// The files `qmd ls <name>` lists, as paths in the collection ("757 B  Dec  9 14:39  qmd://wiki/Notes/ACID.md" →
+    /// "Notes/ACID.md"; checked by `--selftest`).
+    static func listed(_ out: String) -> [String] {
+        out.split(separator: "\n").compactMap { match(#"  qmd://[^/]+/(.+)$"#, String($0))?[1] }
+    }
+
     // MARK: Search
 
-    /// The search Claude runs through the MCP `query` tool (keyword + semantic, reranked or not: without is
-    /// about as good on this vault and 5× faster), sent to the running server's REST `/query`, where the models
-    /// are already loaded. No collections (not known yet): the server searches its default ones.
-    static func search(_ q: String, in collections: [String], rerank: Bool, roots: [String: String]) -> (hits: [Hit], error: String?) {
-        var params: [String: Any] = ["searches": [["type": "lex", "query": q], ["type": "vec", "query": q]],
+    /// The search Claude runs through the MCP `query` tool (`types`: keyword "lex", semantic "vec" or both;
+    /// reranked or not: without is about as good on this vault and 5× faster), sent to the running server's REST
+    /// `/query`, where the models are already loaded. No collections (not known yet): the server searches its default ones.
+    static func search(_ q: String, types: [String], in collections: [String], rerank: Bool, roots: [String: String]) -> (hits: [Hit], error: String?) {
+        var params: [String: Any] = ["searches": types.map { ["type": $0, "query": q] },
                                      "limit": 10, "rerank": rerank]
         if !collections.isEmpty { params["collections"] = collections }
         let body = try! JSONSerialization.data(withJSONObject: params)

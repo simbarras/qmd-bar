@@ -1,4 +1,5 @@
 import Foundation
+import Carbon.HIToolbox
 
 // MARK: - Settings: every UserDefaults key (`defaults write com.simbarras.qmd-bar <key> <value>`)
 
@@ -40,6 +41,32 @@ var rerankDefault: Bool {
     get { prefs.bool(forKey: "rerankSearch") }
     set { prefs.set(newValue, forKey: "rerankSearch") }
 }
+
+/// What the search runs: qmd's sub-search types sent to `/query` (the Keyword/Semantic/Hybrid control by the
+/// search field sets it, remembered). Default Hybrid: keyword (BM25) + semantic (vectors).
+var searchTypes: [String] {
+    get { prefs.stringArray(forKey: "searchTypes") ?? ["lex", "vec"] }
+    set { prefs.set(newValue, forKey: "searchTypes") }
+}
+let searchModes: KeyValuePairs = ["Keyword": ["lex"], "Semantic": ["vec"], "Hybrid": ["lex", "vec"]]   // the control's choices
+
+/// The global hotkey that opens the menu with the search field focused: a Carbon virtual key code and modifier
+/// mask (`cmdKey`, `shiftKey`, `optionKey`, `controlKey`); code -1 = none. Default ⌃⌥Space. Settings › Search Hotkey
+/// picks one of `hotKeys` and re-registers at once (`App.registerHotKey`).
+var hotKey: (code: Int, mods: Int) {
+    get { (prefs.object(forKey: "hotKeyCode") as? Int ?? kVK_Space, prefs.object(forKey: "hotKeyModifiers") as? Int ?? controlKey | optionKey) }
+    set { prefs.set(newValue.code, forKey: "hotKeyCode"); prefs.set(newValue.mods, forKey: "hotKeyModifiers") }
+}
+/// The Search Hotkey choices. Left out: ⌘Space (Spotlight), ⌃Space (next input source), ⌘⌥Space (Finder search).
+let hotKeys = [(-1, 0), (kVK_Space, controlKey | optionKey), (kVK_Space, optionKey), (kVK_Space, cmdKey | shiftKey), (kVK_ANSI_Q, controlKey | optionKey)]
+/// A hotkey as the menu shows it, e.g. ⌃⌥Space.
+func keyLabel(_ code: Int, _ mods: Int) -> String {
+    if code < 0 { return "None" }
+    let symbols = [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")].filter { mods & $0.0 != 0 }.map(\.1).joined()
+    // shortcut: only the presets' keys have names, others (set with `defaults write`) show their code; use UCKeyTranslate if a recorder comes
+    return symbols + ([kVK_Space: "Space", kVK_ANSI_Q: "Q"][code] ?? "key \(code)")
+}
+var hotKeyLabel: String { keyLabel(hotKey.code, hotKey.mods) }
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"

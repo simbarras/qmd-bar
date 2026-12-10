@@ -4,7 +4,7 @@
 //   - the index numbers from `qmd status`
 // Only requirement: qmd on your login shell's PATH. Build and install: ./build.sh
 // Code: Settings.swift (UserDefaults), Probe.swift (qmd calls and parsing), App.swift (state, watcher,
-// server, actions), Menu.swift (icon and menu), main.swift (command line and launch).
+// server, actions), Menu.swift (icon and menu), Contexts.swift (the Contexts window), main.swift (command line and launch).
 
 import AppKit
 
@@ -25,6 +25,9 @@ let usage = """
               defaults write com.simbarras.qmd-bar defaultSearchCollections -array wiki ops
                                                      (collections ticked for search; default: qmd's default ones, also in the menu)
               defaults write com.simbarras.qmd-bar rerankSearch -bool true   (default false, also in the menu)
+              defaults write com.simbarras.qmd-bar searchTypes -array lex     (lex, vec or both: the default; also in the menu)
+              defaults write com.simbarras.qmd-bar hotKeyCode -int 49 / hotKeyModifiers -int 6144
+                                                     (global hotkey that opens the menu: Carbon key code and modifiers; default ⌃⌥Space, -1: none; also in the menu)
     """
 
 if CommandLine.arguments.contains("--help") || CommandLine.arguments.contains("-h") {
@@ -64,6 +67,9 @@ if CommandLine.arguments.contains("--selftest") {
           == ["wiki 610 10m ago Notes/**/*.md", "ops 116 43m ago -"], "collections: \(ix.collections)")
     check(Probe.folder("/v", pattern: "Notes/**/*.md") == "/v/Notes" && Probe.folder("/v", pattern: "{Plan,Metadata}/**/*.md") == "/v"
           && Probe.folder("/v", pattern: "*.md") == "/v" && Probe.folder("/v", pattern: nil) == "/v", "folder")
+    check([Probe.collectionName("/x/Café Notes", taken: []), Probe.collectionName("/x/notes/", taken: ["notes", "notes-2"]),
+           Probe.collectionName("/", taken: []), Probe.collectionName("/x/my_vault.2", taken: [])]
+          == ["cafe-notes", "notes-3", "root", "my_vault-2"], "collection name")
     let dry = "Dry run — no changes made.\n\nWould clear 7 cached API responses\nWould remove 3 orphaned embedding chunks\n"
         + "Would remove 1 inactive document records\nWould remove 2 orphaned content hashes\nWould compact FTS and vacuum the database\n"
     check(Probe.embedModel("Embedding 3 documents\nModel: embeddinggemma-300M-Q8_0.gguf\n\nDone\n") == "embeddinggemma-300M-Q8_0"
@@ -73,6 +79,8 @@ if CommandLine.arguments.contains("--selftest") {
     check(Probe.models(yml, env: ["QMD_GENERATE_MODEL": "/m/x.gguf", "QMD_RERANK_MODEL": "/m/y.gguf"])
           == ["embed": "embeddinggemma-300M-Q8_0", "rerank": "qwen3-reranker-0.6b-q8_0", "generate": "x"]
           && Probe.models("", env: [:]).isEmpty, "models: \(Probe.models(yml, env: [:]))")
+    check(hotKeys.map(keyLabel) == ["None", "⌃⌥Space", "⌥Space", "⇧⌘Space", "⌃⌥Q"] && keyLabel(0, 0) == "key 0",
+          "hotkey labels: \(hotKeys.map(keyLabel))")
     check(Probe.orphans(dry) == 6, "orphans: \(Probe.orphans(dry))")
     check([App.orphanColor(0, vectors: 0), App.orphanColor(73, vectors: 1468), App.orphanColor(74, vectors: 1468),
            App.orphanColor(294, vectors: 1468), App.orphanColor(3, vectors: 0)]
@@ -83,6 +91,39 @@ if CommandLine.arguments.contains("--selftest") {
     check(show.root == "/v/ops notes" && show.included, "collection: \(show)")
     check(!Probe.collection("Collection: x\n  Path:     /v\n  Include:  no\n").included, "collection: excluded")
     check(Probe.collection("Collection not found: x\n").root == nil, "collection: not found")
+    // `qmd context list` and `qmd ls <name>`, and the Contexts window's tree built from them
+    let ctx = Probe.contexts("\nConfigured Contexts\n\n*\n  /\n    Global notes\nwiki\n  / (root)\n    My wiki\n  /Notes/DRAFT.md\n    Raw inbox\n"
+        + "  /Notes/Courses/\n    Course hub; Details/: one course's work\nops\n  Metadata/logs\n    History\n")
+    check(ctx == ["*": ["/": "Global notes"], "wiki": ["": "My wiki", "/Notes/DRAFT.md": "Raw inbox", "/Notes/Courses/": "Course hub; Details/: one course's work"],
+                  "ops": ["Metadata/logs": "History"]], "contexts: \(ctx)")
+    check(Probe.contexts("No contexts configured. Use 'qmd context add' to add one.\n").isEmpty, "contexts: none")
+    let ls = Probe.listed(" 3.6 KB  Dec  9 14:02  qmd://wiki/Notes/Concepts/1-to-N Matching.md\n  757 B  Dec  9 14:39  qmd://wiki/Notes/DRAFT.md\n"
+        + "  1 KB  Dec  9 14:39  qmd://wiki/Notes/Courses/Details/a.md\n  1 KB  Dec  9 14:39  qmd://wiki/Notes/Courses/b.md\n")
+    check(ls == ["Notes/Concepts/1-to-N Matching.md", "Notes/DRAFT.md", "Notes/Courses/Details/a.md", "Notes/Courses/b.md"], "listed: \(ls)")
+    check(Probe.listed("No files found in collection: x\n").isEmpty, "listed: none")
+    func dump(_ n: ContextNode) -> [String] {
+        ["\(n.rel)\(n.isFile ? " file" : "")\(n.context.map { " = " + $0 } ?? "")"] + n.children.flatMap(dump)
+    }
+    let tree = ContextNode.tree("wiki", files: ls, contexts: ctx["wiki"]!.merging(["Notes/Gone": "Empty"]) { a, _ in a }, global: "Global notes")
+    check(dump(tree) == [" = My wiki", "Notes", "Notes/Concepts", "Notes/Courses = Course hub; Details/: one course's work",
+                         "Notes/Courses/Details", "Notes/Gone = Empty", "Notes/DRAFT.md file = Raw inbox"], "tree: \(dump(tree))")
+    check(tree.name == "wiki" && tree.children[0].children[1].name == "Courses", "tree: names")
+    check(tree.key == "" && tree.children[0].key == nil && tree.children[0].children[1].key == "/Notes/Courses/", "tree: keys")
+    let global = ContextNode.tree("*", files: [], contexts: ctx["*"]!, global: nil)
+    check(global.name == "All collections" && global.key == "/" && global.context == "Global notes" && global.children.isEmpty, "tree: global")
+    // what qmd stacks on a hit: global, then every matching key (with or without its leading slash, as a string prefix), shortest first
+    let stacked = ContextNode.stack("/Notes/Courses/b.md", contexts: ["": "R", "Notes": "N", "/Notes/Courses/": "C", "/Notes/C": "P", "Notes2": "X"], global: "G")
+    check(stacked.map(\.text) == ["G", "R", "N", "P", "C"] && stacked[0].key == nil, "stack: \(stacked)")
+    check(ContextNode.stack("/Notes2/a.md", contexts: ["/Notes": "N"], global: nil).map(\.text) == ["N"], "stack: string prefix, as qmd")
+    func inherited(_ n: ContextNode) -> String { n.inherited.map { "\($0.from)=\($0.text)" }.joined(separator: " · ") }
+    let courses = tree.children[0].children[1]
+    check(inherited(tree) == "All collections=Global notes" && inherited(courses) == "All collections=Global notes · wiki=My wiki"
+          && inherited(courses.children[0]) == inherited(courses) + " · Notes/Courses=Course hub; Details/: one course's work"
+          && inherited(tree.children[0].children[3]) == inherited(courses) && inherited(global).isEmpty, "inherited: \(inherited(courses.children[0]))")
+    // folders without any context (none own, none inherited): not files, not the global row; a global context covers all
+    let gapped = ContextNode.tree("wiki", files: ls, contexts: ["/Notes/Courses/": "C", "/Notes/DRAFT.md": "D"], global: nil)
+    check(gapped.bare && gapped.gaps == 2 && gapped.children[0].gaps == 1 && !gapped.children[0].children[1].children[0].bare
+          && tree.gaps == 0 && !tree.bare && !ContextNode.tree("*", files: [], contexts: [:], global: nil).bare, "gaps: \(gapped.gaps)")
     // qmd's output on a terminal: progress codes, colors, and a line redrawn with \r
     let esc = "\u{1B}", bel = "\u{07}"
     check(Probe.percent("\(esc)]9;4;1;12\(bel)x\(esc)]9;4;1;45\(bel)\(esc)]9;4;0\(bel)") == 45, "percent: last code")
@@ -108,6 +149,10 @@ if CommandLine.arguments.contains("--selftest") {
     check(snip == "Context Basic matching: see Graft token and Algorithms", "excerpt: \(snip.debugDescription)")
     check(Probe.excerpt(String(repeating: "word ", count: 30)).count == 80 && Probe.excerpt("a b  ").hasSuffix("b"), "excerpt: cut")
     check(Probe.hits(#"{"error":"bad query"}"#, roots: [:]).error == "Search failed: bad query", "hits: error")
+    let desk = Probe.desktopEntry(qmd: "/opt/bin/qmd", path: "/opt/bin:/usr/bin")
+    let qmd = (try? JSONSerialization.jsonObject(with: Data(("{" + desk + "}").utf8)) as? [String: [String: Any]])?["qmd"]
+    check(desk.hasPrefix("  \"qmd\"") && qmd?["command"] as? String == "/opt/bin/qmd" && qmd?["args"] as? [String] == ["mcp"]
+          && (qmd?["env"] as? [String: String])?["PATH"] == "/opt/bin:/usr/bin", "desktopEntry: \(desk)")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }
     let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir
@@ -130,7 +175,7 @@ if CommandLine.arguments.contains("--selftest") {
 if let i = CommandLine.arguments.firstIndex(of: "--search") {
     guard i + 1 < CommandLine.arguments.count else { print(usage); exit(2) }   // not a second menu bar app
     let ix = Probe.indexInfo()
-    let r = Probe.search(CommandLine.arguments[i + 1], in: ix.searchDefault, rerank: rerankDefault, roots: ix.roots)
+    let r = Probe.search(CommandLine.arguments[i + 1], types: searchTypes, in: ix.searchDefault, rerank: rerankDefault, roots: ix.roots)
     if let e = r.error { print(e); exit(1) }
     for h in r.hits { print("\(h.heading ?? h.title ?? "")\n  \(h.path ?? h.file)") }
     exit(0)

@@ -6,7 +6,7 @@ A macOS menu bar app that keeps [qmd](https://github.com/tobi/qmd) running for y
 - **Auto re-index**: watches the folder of every qmd collection and runs `qmd update` then `qmd embed` once markdown changes have settled (30 s by default, pick 10 s to 10 min under **Re-index Delay** in the Watching row's submenu). The menu shows how many collections are watched, the latest changed files and a countdown to the next pass (**Re-index Now** in the Last index row's submenu skips it). **Re-index and Clean Up** in the Last index row's submenu runs `qmd cleanup` after the pass; **Open Index Log** sits next to it, and the notification a failing pass posts opens it too. It also runs one pass at launch to catch up.
 - **Status**: docs, vectors, collections and pending work from `qmd status`. Each status row holds its actions in a submenu; a "… need …" note re-indexes on click; plain info rows are disabled.
 
-Requirements: macOS 14+, and `qmd` on your login shell's PATH (the app reads your shell's environment, so Homebrew, nvm and bun installs all work). Add your folders with `qmd collection add` first.
+Requirements: macOS 14+, and `qmd` on your login shell's PATH (the app reads your shell's environment, so Homebrew, nvm and bun installs all work). Add your folders with **Add Folder…** in the Index row's submenu (or `qmd collection add`).
 
 | Icon | Meaning |
 |---|---|
@@ -15,7 +15,7 @@ Requirements: macOS 14+, and `qmd` on your login shell's PATH (the app reads you
 | magnifier + ! | auto re-index paused, last pass failed, or `qmd status` failed |
 | triangle + ! | server down |
 
-Menu: search on top, then the status rows, each with its actions in a submenu. **Server** row: **Copy URL**, **Restart Server**, **Stop/Start Server**, **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`). **Watching** row: **Pause/Resume Auto Re-index**, **Re-index Delay**, a tick per collection to watch or skip. **Index** row: a collection's folder opens in Finder. **Last index** row: **Re-index Now** (⌘R; while indexing it queues one more pass), **Re-index and Clean Up**, **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`). Then **Settings**: **Default Search** (the collections search starts with), **Rerank by Default**, **Launch at Login**. Then **Quit** (⌘Q) at the bottom. The server is a qmd daemon, so it keeps serving after you quit the app.
+Menu: search on top (⌃⌥Space, or the one picked in **Settings › Search Hotkey**, opens the menu from any app, the search field focused), then the status rows, each with its actions in a submenu. **Server** row: **Copy URL**, **Copy for Claude Code** (the `claude mcp add` command), **Copy for Claude Desktop** (the `qmd` entry to paste under `mcpServers` in `claude_desktop_config.json`), **Restart Server**, **Stop/Start Server**, **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`). **Watching** row: **Pause/Resume Auto Re-index**, **Re-index Delay**, a tick per collection to watch or skip. **Index** row: a collection's folder opens in Finder; hold Option for **Remove <name>…** (after a confirm, `qmd collection remove`: its documents leave the index, its files stay); **Add Folder…** makes a folder a collection (`qmd collection add`, named after the folder, every `.md` in it), then re-indexes; **Contexts…** opens a window with a first row **All collections** (the global context, sent with every hit), then each collection as a folder tree (the folders holding indexed notes, from `qmd ls`) and the context each folder or file has (`qmd context list`), or, greyed, the one it inherits: qmd sends every hit the global context and every context set on a folder above it (or on any path its path starts with), general first; hover a row to see each piece and where it comes from; a folder with no context at all (none of its own, none inherited) shows an orange folder and **No context**, a collapsed row says how many it hides, and the window's subtitle counts them; double-click a row (or press Return) to write or change its context, empty text removes it, Escape cancels; while it is open, a change to qmd's config (`qmd context add` in a terminal, a hand edit of `index.yml`) shows up in it within a second. **Last index** row: **Re-index Now** (⌘R; while indexing it queues one more pass), **Re-index and Clean Up**, **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`). Then **Settings**: **Default Search** (the collections search starts with), **Rerank by Default**, **Search Hotkey** (⌃⌥Space, ⌥Space, ⇧⌘Space, ⌃⌥Q or None; ⌘Space and ⌃Space are left out: Spotlight and input-source switching), **Launch at Login**. Then **Quit** (⌘Q) at the bottom. The server is a qmd daemon, so it keeps serving after you quit the app.
 
 ## What it runs
 
@@ -35,6 +35,7 @@ Every command runs as `qmd …` with your login shell's environment. Nothing els
 | At launch | A re-index, to catch up on changes made while the app was not running |
 | A `.md` file or folder changes in a watched folder | A re-index, once changes have settled for the Re-index Delay (30 s by default) |
 | **Resume Auto Re-index**, leaving Low Power Mode | A re-index |
+| **Contexts…** (Index row) | `qmd context list`, then `qmd ls <name>` per collection; an edited context: `qmd context add -- qmd://<name>/<path> "<text>"` (replaces), or `qmd context rm -- qmd://<name>/<path>` when emptied; the All collections row: `qmd context add -- / "<text>"` / `qmd context rm -- /` |
 | Typing in the search field | `POST http://localhost:<port>/query` on the running server: keyword + semantic search of the text, reranked when the Rerank box is ticked (default from **Settings › Rerank by Default**; the same search as the MCP `query` tool); Return opens the top result, Option-click a result or a recent change to reveal it in Finder |
 
 ## Install
@@ -50,9 +51,10 @@ defaults write com.simbarras.qmd-bar port -int 9000             # server port (d
 defaults write com.simbarras.qmd-bar settleSeconds -int 60      # quiet time before a re-index (default 30, also in the menu)
 defaults write com.simbarras.qmd-bar defaultSearchCollections -array wiki ops   # collections ticked for search (default: qmd's default ones, also in the menu)
 defaults write com.simbarras.qmd-bar rerankSearch -bool true    # rerank search results (default false, also in the menu)
+defaults write com.simbarras.qmd-bar hotKeyCode -int 49; defaults write com.simbarras.qmd-bar hotKeyModifiers -int 6144   # global hotkey: Carbon key code and modifiers (default 49 + 6144: ⌃⌥Space; code -1: none; also in the menu)
 ```
 
-`port` is read at launch: restart the app after changing it. The others apply at once.
+`port` is read at launch: restart the app after changing it; a hotkey set with `defaults write` also needs a restart (one picked in the menu applies at once). The others apply at once.
 
 ## Command line
 

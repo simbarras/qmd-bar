@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
 import UserNotifications
 
@@ -42,6 +43,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     let pills = NSSegmentedControl()          // a toggle per collection, above the field
     var ticked: [String]?                     // collections ticked; nil: the default ones
     let rerankBox = NSButton(checkboxWithTitle: "Rerank", target: nil, action: nil)   // right of the pills
+    let modes = NSSegmentedControl()          // Keyword / Semantic / Hybrid (searchTypes), between the pills and the box
     var reranking: Bool?                      // the box; nil: rerankDefault
     var rerank: Bool { reranking ?? rerankDefault }
     var query = ""                            // the search whose results are shown
@@ -49,6 +51,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var searching = false
     var searchError: String?
     var searchTime: Double?                   // how long the shown results took, in seconds
+    var hotKeyRef: EventHotKeyRef?            // the registered global hotkey (`hotKey`)
+    var hotKeyHandler: EventHandlerRef?
+    lazy var contextsWindow = ContextsWindow()   // Contexts… (Index row), made on first use and reused
 
     var health: Health {
         if !snap.serverUp { return .down }
@@ -71,6 +76,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             self.rebuildIfOpen()
         }
         updateIcon()
+        registerHotKey()
         refresh(full: true)
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -105,6 +111,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
                 if self.fullPending { self.fullPending = false; self.refresh(full: true) }
             }
         }
+    }
+
+    // MARK: Hotkey
+
+    /// (Re-)register the global hotkey (`hotKey`), or only unregister it when none: Carbon's, so no Accessibility permission. A taken combo is logged, not fatal.
+    func registerHotKey() {
+        if hotKeyHandler == nil {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
+                Unmanaged<App>.fromOpaque(me!).takeUnretainedValue().openSearch()
+                return noErr
+            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+        }
+        if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil }
+        let (code, mods) = hotKey
+        if code < 0 { return }   // Search Hotkey: None
+        let err = RegisterEventHotKey(UInt32(code), UInt32(mods), EventHotKeyID(signature: 0x71626172 /* qbar */, id: 1),
+                                      GetApplicationEventTarget(), 0, &hotKeyRef)
+        if err != noErr { NSLog("QMD Bar: hotkey \(hotKeyLabel) not registered (error \(err)), taken by another app?") }
+    }
+
+    /// The hotkey: open the menu as a click on the icon does; `menuWillOpen` focuses the search field.
+    @objc func openSearch() {
+        if !menuOpen { item.button?.performClick(nil) }
     }
 
     // MARK: Watcher
@@ -254,11 +284,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     var serverURL: String { "http://localhost:\(port)/mcp" }
 
-    /// Copy URL (the server row's submenu).
-    @objc func copyServerURL() {
+    func copy(_ s: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(serverURL, forType: .string)
+        NSPasteboard.general.setString(s, forType: .string)
     }
+
+    /// Copy URL, Copy for Claude Code, Copy for Claude Desktop (the server row's submenu).
+    @objc func copyServerURL() { copy(serverURL) }
+    @objc func copyClaudeCode() { copy("claude mcp add --transport http qmd \(serverURL)") }
+    @objc func copyClaudeDesktop() { copy(Probe.desktopEntry(qmd: Probe.qmdPath, path: Probe.env["PATH"] ?? "")) }
 
     @objc func restartServer() {
         serverEnabled = true
@@ -270,6 +304,49 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         guard let c = sender.representedObject as? String else { return }
         unwatchedCollections = unwatchedCollections.contains(c) ? unwatchedCollections.filter { $0 != c } : unwatchedCollections + [c]
         watch(snap.index.paths)
+    }
+
+    /// Add Folder… (Index row): a folder becomes a collection, named after it, with qmd's default **/*.md pattern.
+    @objc func addFolder() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.prompt = "Add"
+        p.message = "Choose a folder of notes to make searchable"
+        NSApp.activate(ignoringOtherApps: true)   // an LSUIElement app's panel opens behind the front app otherwise
+        guard p.runModal() == .OK, let url = p.url else { return }
+        collectionCommand(["collection", "add", url.path, "--name", Probe.collectionName(url.path, taken: snap.index.collections.map(\.name))])
+    }
+
+    /// Contexts… (Index row): the collections as folder trees, with the context each folder or file has.
+    @objc func showContexts() { contextsWindow.show(snap.index.collections.map(\.name)) }
+
+    /// Remove <name>… (Option on a collection in the Index row): drops its documents from the index, not its files.
+    @objc func removeCollection(_ sender: NSMenuItem) {
+        guard let c = sender.representedObject as? String else { return }
+        let a = NSAlert()
+        a.messageText = "Remove the collection “\(c)”?"
+        a.informativeText = "qmd drops its documents from the index, so search no longer finds them. The folder and its files stay."
+        a.addButton(withTitle: "Remove").hasDestructiveAction = true
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        collectionCommand(["collection", "remove", c])
+    }
+
+    /// A qmd collection command off the main thread; its error goes to an alert. Then the status (the watcher follows it) and a pass.
+    func collectionCommand(_ args: [String]) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Probe.qmd(args)
+            DispatchQueue.main.async {
+                if r.status != 0 {
+                    let out = r.out.split(separator: "\n").suffix(5).joined(separator: "\n")   // qmd's message, not a whole stack trace
+                    self.alert("qmd collection \(args[1]) failed", out.isEmpty ? "exit \(r.status)" : out)
+                }
+                self.refresh(full: true)
+                self.reindex()
+            }
+        }
     }
 
     @objc func toggleAutoIndex() {
@@ -319,6 +396,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         search(field)
     }
 
+    /// Keyword / Semantic / Hybrid by the search field: remembered, the shown search runs again.
+    @objc func setMode(_ sender: NSSegmentedControl) {
+        searchTypes = searchModes[sender.selectedSegment].value
+        search(field)
+    }
+
+    /// Search Hotkey (Settings): saved and registered at once.
+    @objc func setHotKey(_ sender: NSMenuItem) {
+        guard let k = sender.representedObject as? [Int] else { return }
+        hotKey = (k[0], k[1])
+        registerHotKey()
+    }
+
     /// Rerank by Default (Settings): the box follows.
     @objc func toggleRerankDefault() {
         rerankDefault.toggle()
@@ -348,13 +438,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         searching = !query.isEmpty && searchError == nil
         rebuildIfOpen(force: true)
         guard searching else { return }
-        let q = query, roots = snap.index.roots, rr = rerank
+        let q = query, roots = snap.index.roots, rr = rerank, ty = searchTypes
         DispatchQueue.global(qos: .userInitiated).async {
             let t0 = Date()
-            let r = Probe.search(q, in: cols, rerank: rr, roots: roots)
+            let r = Probe.search(q, types: ty, in: cols, rerank: rr, roots: roots)
             let secs = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
-                guard q == self.query && cols == self.searchIn && rr == self.rerank else { return }   // a newer search replaced this one
+                guard q == self.query && cols == self.searchIn && rr == self.rerank && ty == searchTypes else { return }   // a newer search replaced this one
                 self.searching = false
                 self.searchTime = secs
                 (self.hits, self.searchError) = r
