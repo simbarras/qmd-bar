@@ -425,6 +425,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         search(field)
     }
 
+    /// Minimum Score (Settings): search again with it.
+    @objc func setMinScore(_ sender: NSMenuItem) {
+        guard let s = sender.representedObject as? Double else { return }
+        minScore = s
+        search(field)
+    }
+
     /// Default Search: toggle a collection, or back to qmd's default ones; the pills follow.
     @objc func setDefaultCollection(_ sender: NSMenuItem) {
         if let c = sender.representedObject as? String {
@@ -447,13 +454,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         searching = !query.isEmpty && searchError == nil
         rebuildIfOpen(force: true)
         guard searching else { return }
-        let q = query, roots = snap.index.roots, rr = rerank, ty = searchTypes
+        let q = query, roots = snap.index.roots, rr = rerank, ty = searchTypes, ms = minScore
         DispatchQueue.global(qos: .userInitiated).async {
             let t0 = Date()
-            let r = Probe.search(q, types: ty, in: cols, rerank: rr, roots: roots)
+            let r = Probe.search(q, types: ty, in: cols, rerank: rr, minScore: ms, roots: roots)
             let secs = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
-                guard q == self.query && cols == self.searchIn && rr == self.rerank && ty == searchTypes else { return }   // a newer search replaced this one
+                guard q == self.query && cols == self.searchIn && rr == self.rerank && ty == searchTypes && ms == minScore else { return }   // a newer search replaced this one
                 self.searching = false
                 self.searchTime = secs
                 (self.hits, self.searchError) = r

@@ -36,11 +36,12 @@ struct Hit: Decodable {
     let title: String?
     let snippet: String?
     let line: Int?                            // the best match, 1-based
+    let score: Double?                        // relevance, 0–1
     var collection: String?                   // "wiki", from `file`
     var rel: String?                          // "Notes/A note.md": the path inside the collection, decoded
     var path: String?                         // on disk, only inside the collection's folder
     var heading: String?                      // the section the match is in, read from the file
-    private enum CodingKeys: String, CodingKey { case file, title, snippet, line }  // never take path & co from the port
+    private enum CodingKeys: String, CodingKey { case file, title, snippet, line, score }  // never take path & co from the port
 }
 
 struct Snapshot {
@@ -406,29 +407,15 @@ enum Probe {
     /// The search Claude runs through the MCP `query` tool (`types`: keyword "lex", semantic "vec" or both;
     /// reranked or not: without is about as good on this vault and 5× faster), sent to the running server's REST
     /// `/query`, where the models are already loaded. No collections (not known yet): the server searches its default ones.
-    static func search(_ q: String, types: [String], in collections: [String], rerank: Bool, roots: [String: String]) -> (hits: [Hit], error: String?) {
+    static func search(_ q: String, types: [String], in collections: [String], rerank: Bool, minScore: Double, roots: [String: String]) -> (hits: [Hit], error: String?) {
         var params: [String: Any] = ["searches": types.map { ["type": $0, "query": q] },
-                                     "limit": 10, "rerank": rerank]
+                                     "limit": 10, "rerank": rerank, "minScore": minScore]
         if !collections.isEmpty { params["collections"] = collections }
         let body = try! JSONSerialization.data(withJSONObject: params)
         let r = run("/usr/bin/curl", ["-sS", "--max-time", "120", "-H", "Content-Type: application/json",
                                       "--data-binary", String(decoding: body, as: UTF8.self), "http://localhost:\(port)/query"], env: nil)
         guard r.status == 0 else { return ([], "Search needs the server: \(lastLine(r.out))") }
         return hits(r.out, roots: roots)
-    }
-
-    /// A result's snippet as one short line: qmd's "N: " line numbers, "@@ … @@" header, `---` rules and the
-    /// Markdown marks that start a line dropped, links to their text, whitespace collapsed (checked by `--selftest`).
-    static func excerpt(_ snippet: String, max: Int = 80) -> String {
-        var s = snippet.components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: #"^(?:\d+: )?\s*(?:(?:#{1,6}|[-*+>]|\[![a-z]+\])\s+)*"#, with: "", options: .regularExpression) }
-            .filter { !$0.hasPrefix("@@") && $0 != "---" }
-            .joined(separator: " ")
-        for (p, r) in [(#"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#, "$1"), (#"\*\*|`"#, ""), (#"\s+"#, " ")] {
-            s = s.replacingOccurrences(of: p, with: r, options: .regularExpression)
-        }
-        s = s.trimmingCharacters(in: .whitespaces)
-        return s.count > max ? s.prefix(max - 1).trimmingCharacters(in: .whitespaces) + "…" : s
     }
 
     /// The last Markdown heading at or above `line` (1-based), outside code blocks (checked by `--selftest`).

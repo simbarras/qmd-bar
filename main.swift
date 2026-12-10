@@ -140,6 +140,7 @@ if CommandLine.arguments.contains("--selftest") {
                            roots: ["wiki": "/v"])
     check(found.error == nil && found.hits.map(\.path) == ["/v/Notes/1-to-N Matching.md", nil], "hits: \(found)")
     check(found.hits.first.map { [$0.collection, $0.rel] } == ["wiki", "Notes/1-to-N Matching.md"], "hits: collection/rel")
+    check(found.hits.map(\.score) == [0.9, nil], "hits: score")
     // A path that climbs out of the collection's folder is never opened.
     let out = Probe.hits(#"{"results":[{"file":"qmd://wiki/..%2F..%2Ftmp%2Fx.app"},{"file":"qmd://wiki/Notes/../../v2/a.md"}]}"#,
                          roots: ["wiki": "/v"])
@@ -149,10 +150,6 @@ if CommandLine.arguments.contains("--selftest") {
     let note = "---\ntags: x\n---\n# Note\ntext\n## Part A ##\n```sh\n# not a heading\n```\nmatch here"
     check(Probe.heading(in: note, at: 10) == "Part A", "heading: \(String(describing: Probe.heading(in: note, at: 10)))")
     check(Probe.heading(in: note, at: 2) == nil && Probe.heading(in: note, at: 4) == "Note", "heading: before the first one")
-    // A real /query snippet: hunk header, front matter rule, callout, list, wikilinks.
-    let snip = Probe.excerpt("8: @@ -7,4 @@ (6 before, 13 after)\n9: ---\n10: > [!note] Context\n11: \t- Basic  **matching**: see [[Graft Token|Graft token]] and [[Algorithms]]", max: 200)
-    check(snip == "Context Basic matching: see Graft token and Algorithms", "excerpt: \(snip.debugDescription)")
-    check(Probe.excerpt(String(repeating: "word ", count: 30)).count == 80 && Probe.excerpt("a b  ").hasSuffix("b"), "excerpt: cut")
     check(Probe.hits(#"{"error":"bad query"}"#, roots: [:]).error == "Search failed: bad query", "hits: error")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }
@@ -182,9 +179,9 @@ if CommandLine.arguments.contains("--selftest") {
 if let i = CommandLine.arguments.firstIndex(of: "--search") {
     guard i + 1 < CommandLine.arguments.count else { print(usage); exit(2) }   // not a second menu bar app
     let ix = Probe.indexInfo()
-    let r = Probe.search(CommandLine.arguments[i + 1], types: searchTypes, in: ix.searchDefault, rerank: rerankDefault, roots: ix.roots)
+    let r = Probe.search(CommandLine.arguments[i + 1], types: searchTypes, in: ix.searchDefault, rerank: rerankDefault, minScore: minScore, roots: ix.roots)
     if let e = r.error { print(e); exit(1) }
-    for h in r.hits { print("\(h.heading ?? h.title ?? "")\n  \(h.path ?? h.file)") }
+    for h in r.hits { print("\(h.heading ?? h.title ?? "")  \(h.score.map { String(format: "%.2f", $0) } ?? "")\n  \(h.path ?? h.file)") }
     exit(0)
 }
 

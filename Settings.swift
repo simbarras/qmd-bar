@@ -42,6 +42,14 @@ var rerankDefault: Bool {
     set { prefs.set(newValue, forKey: "rerankSearch") }
 }
 
+/// The lowest relevance (0–1) a search result needs to be shown, sent as `/query`'s `minScore` (Settings › Minimum
+/// Score). 0: every result, as qmd's default.
+var minScore: Double {
+    get { prefs.double(forKey: "minScore") }
+    set { prefs.set(newValue, forKey: "minScore") }
+}
+let minScores: [Double] = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]   // choices in the Minimum Score menu
+
 /// What the search runs: qmd's sub-search types sent to `/query` (the Keyword/Semantic/Hybrid control by the
 /// search field sets it, remembered). Default Hybrid: keyword (BM25) + semantic (vectors).
 var searchTypes: [String] {

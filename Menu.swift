@@ -197,9 +197,9 @@ extension App {
             let name = h.heading.map { $0 == file ? file : "\(file) · \($0)" } ?? file   // an H1 repeating the name adds nothing
             // The folder inside its collection ("Notes/Concepts"), or the collection's name for a file at its root.
             let dir = (rel as NSString).deletingLastPathComponent
-            let snip = Probe.excerpt(h.snippet ?? "")   // the tooltip is slow to show in a menu
+            let score = h.score.map { "\(Int(($0 * 100).rounded()))%" } ?? ""
             let i = add(name, #selector(openPath(_:)), icon: "doc.text",
-                        sub: [dir.isEmpty ? h.collection ?? "" : dir, snip].filter { !$0.isEmpty }.joined(separator: " — "),
+                        sub: [dir.isEmpty ? h.collection ?? "" : dir, score].filter { !$0.isEmpty }.joined(separator: " — "),
                         enabled: h.path.map { FileManager.default.fileExists(atPath: $0) } ?? false)
             i.representedObject = h.path
             i.toolTip = h.snippet
@@ -322,6 +322,13 @@ extension App {
         let d = ix.searchDefault
         add("Default Search: " + (d.isEmpty ? "none" : d.joined(separator: ", ")), icon: "magnifyingglass", to: settings).submenu = defaultMenu
         add("Rerank by Default", #selector(toggleRerankDefault), icon: "arrow.up.arrow.down", to: settings).state = rerankDefault ? .on : .off
+        let scoreMenu = NSMenu()
+        for s in minScores {
+            let i = add(s == 0 ? "None" : "\(Int(s * 100))%", #selector(setMinScore(_:)), to: scoreMenu)
+            i.representedObject = s
+            i.state = s == minScore ? .on : .off
+        }
+        add("Minimum Score: " + (minScore == 0 ? "none" : "\(Int((minScore * 100).rounded()))%"), icon: "line.3.horizontal.decrease", to: settings).submenu = scoreMenu
         let keyMenu = NSMenu()
         for (code, mods) in hotKeys {
             let i = add(keyLabel(code, mods), #selector(setHotKey(_:)), to: keyMenu)
