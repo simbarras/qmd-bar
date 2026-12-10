@@ -111,6 +111,11 @@ if CommandLine.arguments.contains("--selftest") {
     check(tree.key == "" && tree.children[0].key == nil && tree.children[0].children[1].key == "/Notes/Courses/", "tree: keys")
     let global = ContextNode.tree("*", files: [], contexts: ctx["*"]!, global: nil)
     check(global.name == "All collections" && global.key == "/" && global.context == "Global notes" && global.children.isEmpty, "tree: global")
+    // saving a context: the key as qmd's config writes it, so an edit replaces it instead of adding a twin
+    check(Probe.contextArgs("wiki", key: "/Notes", text: "x") == ["context", "add", "--", "qmd://wiki//Notes", "x"]
+          && Probe.contextArgs("wiki", key: "Notes/a.md", text: "") == ["context", "rm", "--", "qmd://wiki/Notes/a.md"]
+          && Probe.contextArgs("*", key: "/", text: "-g") == ["context", "add", "--", "/", "-g"]
+          && Probe.contextArgs("*", key: "/", text: "") == ["context", "rm", "--", "/"], "contextArgs")
     // what qmd stacks on a hit: global, then every matching key (with or without its leading slash, as a string prefix), shortest first
     let stacked = ContextNode.stack("/Notes/Courses/b.md", contexts: ["": "R", "Notes": "N", "/Notes/Courses/": "C", "/Notes/C": "P", "Notes2": "X"], global: "G")
     check(stacked.map(\.text) == ["G", "R", "N", "P", "C"] && stacked[0].key == nil, "stack: \(stacked)")
@@ -149,10 +154,6 @@ if CommandLine.arguments.contains("--selftest") {
     check(snip == "Context Basic matching: see Graft token and Algorithms", "excerpt: \(snip.debugDescription)")
     check(Probe.excerpt(String(repeating: "word ", count: 30)).count == 80 && Probe.excerpt("a b  ").hasSuffix("b"), "excerpt: cut")
     check(Probe.hits(#"{"error":"bad query"}"#, roots: [:]).error == "Search failed: bad query", "hits: error")
-    let desk = Probe.desktopEntry(qmd: "/opt/bin/qmd", path: "/opt/bin:/usr/bin")
-    let qmd = (try? JSONSerialization.jsonObject(with: Data(("{" + desk + "}").utf8)) as? [String: [String: Any]])?["qmd"]
-    check(desk.hasPrefix("  \"qmd\"") && qmd?["command"] as? String == "/opt/bin/qmd" && qmd?["args"] as? [String] == ["mcp"]
-          && (qmd?["env"] as? [String: String])?["PATH"] == "/opt/bin:/usr/bin", "desktopEntry: \(desk)")
     let roots = ["/v"]
     func ev(_ flags: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(flags) }
     let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir
@@ -167,6 +168,12 @@ if CommandLine.arguments.contains("--selftest") {
     ] {
         check(App.triggers(path, ev(flags), roots: roots) == want, "triggers(\(path), \(flags)) != \(want)")
     }
+    // a collection's pattern sets the extensions that trigger
+    check([Probe.extensions("Notes/**/*.md"), Probe.extensions("*.{md, TXT}"), Probe.extensions(nil), Probe.extensions("**/*"),
+           Probe.extensions("Notes/README.md")] == [["md"], ["md", "txt"], ["md"], ["*"], ["md"]], "extensions")
+    let modified = ev(file | kFSEventStreamEventFlagItemModified)
+    check(App.triggers("/v/a.TXT", modified, roots: roots, extensions: ["md", "txt"]) && !App.triggers("/v/a.txt", modified, roots: roots)
+          && App.triggers("/v/a.png", modified, roots: roots, extensions: ["*"]), "triggers: extensions")
     print(failed == 0 ? "selftest ok" : "selftest: \(failed) failed")
     exit(failed == 0 ? 0 : 1)
 }

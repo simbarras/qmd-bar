@@ -68,5 +68,6 @@ func keyLabel(_ code: Int, _ mods: Int) -> String {
 }
 var hotKeyLabel: String { keyLabel(hotKey.code, hotKey.mods) }
 
-let home = FileManager.default.homeDirectoryForCurrentUser.path
+/// $HOME, as qmd reads it (homeDirectoryForCurrentUser ignores it), so a scratch HOME keeps the logs apart too.
+let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
 let indexLog = "\(home)/Library/Logs/QMD Bar/index.log"

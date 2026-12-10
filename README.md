@@ -33,7 +33,7 @@ Every command runs as `qmd …` with your login shell's environment. Nothing els
 | After each pass | `qmd cleanup --dry-run`, which changes nothing: when it would remove orphans (records of deleted files, orphaned content hashes and embedding chunks), Status shows their count next to the last index time (0 when there are none; no count when the dry run fails) |
 | **Re-index and Clean Up** (Last index row), `--do cleanup` | A re-index, then `qmd cleanup` (drop the orphans, clear qmd's cache of LLM responses, compact and vacuum the database) |
 | At launch | A re-index, to catch up on changes made while the app was not running |
-| A `.md` file or folder changes in a watched folder | A re-index, once changes have settled for the Re-index Delay (30 s by default) |
+| A file the collection's pattern takes (`.md` by default) or a folder changes in a watched folder | A re-index, once changes have settled for the Re-index Delay (30 s by default) |
 | **Resume Auto Re-index**, leaving Low Power Mode | A re-index |
 | **Contexts…** (Index row) | `qmd context list`, then `qmd ls <name>` per collection; an edited context: `qmd context add -- qmd://<name>/<path> "<text>"` (replaces), or `qmd context rm -- qmd://<name>/<path>` when emptied; the All collections row: `qmd context add -- / "<text>"` / `qmd context rm -- /` |
 | Typing in the search field | `POST http://localhost:<port>/query` on the running server: keyword + semantic search of the text, reranked when the Rerank box is ticked (default from **Settings › Rerank by Default**; the same search as the MCP `query` tool); Return opens the top result, Option-click a result or a recent change to reveal it in Finder |

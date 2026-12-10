@@ -24,6 +24,10 @@ extension IndexInfo {
         Array(Set(collections.filter { !unwatchedCollections.contains($0.name) }
             .compactMap { c in roots[c.name].map { Probe.folder($0, pattern: c.pattern) } })).sorted()
     }
+    /// The file extensions the watched collections' patterns take (`Probe.extensions`), for the watcher.
+    var extensions: Set<String> {
+        Set(collections.filter { !unwatchedCollections.contains($0.name) }.flatMap { Probe.extensions($0.pattern) })
+    }
 }
 
 /// A search result as the server's `/query` returns it; `path` (on disk) is filled from the collection roots.
@@ -87,25 +91,15 @@ enum Probe {
         var pid: pid_t = 0
         let spawned = posix_spawn(&pid, exe, &fa, &attr, argv, environ) == 0
         close(fds[1])
+        // A startup file that never returns (`exec tmux`…) must not hang every probe: kill its session after 15 s.
+        let killer = DispatchWorkItem { kill(-pid, SIGKILL); kill(pid, SIGKILL) }
+        if spawned { DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: killer) }
         let data = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true).readDataToEndOfFile()
         guard spawned else { return nil }
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        killer.cancel()   // reaped: its pid may be reused
         return status == 0 ? String(decoding: data, as: UTF8.self) : nil
-    }
-
-    /// qmd's absolute path on the login shell's PATH ("qmd" if not found).
-    static var qmdPath: String {
-        (env["PATH"] ?? "").split(separator: ":").map { "\($0)/qmd" }
-            .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "qmd"
-    }
-
-    /// The `"qmd": {…}` entry to paste under `mcpServers` in claude_desktop_config.json: qmd's stdio server. Claude
-    /// Desktop launches it with a bare PATH, so the absolute qmd and the login PATH (its `#!/usr/bin/env node`).
-    static func desktopEntry(qmd: String, path: String) -> String {
-        let entry: [String: Any] = ["qmd": ["command": qmd, "args": ["mcp"], "env": ["PATH": path]]]
-        let json = String(decoding: try! JSONSerialization.data(withJSONObject: entry, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
-        return String(json.dropFirst(2).dropLast(2))   // without the outer "{\n" … "\n}"
     }
 
     static var serverLog: String {
@@ -114,9 +108,10 @@ enum Probe {
 
     /// Run a command: its exit status and its stdout + stderr, cleaned of terminal codes. With `progress`,
     /// stderr is a pseudo-terminal: qmd only reports progress to a terminal, as OSC 9;4 percent codes.
+    /// After `timeout` seconds it is terminated: a hung probe would hold `App.busy` and stop the server watchdog.
     @discardableResult
     static func run(_ exe: String, _ args: [String], env: [String: String]? = Probe.env, qos: QualityOfService = .default,
-                    progress: ((Int) -> Void)? = nil) -> Output {
+                    timeout: Double? = 120, progress: ((Int) -> Void)? = nil) -> Output {
         let p = Process()
         p.qualityOfService = qos
         p.executableURL = URL(fileURLWithPath: exe)
@@ -132,17 +127,21 @@ enum Probe {
         p.standardError = tty ?? pipe
         do { try p.run() } catch { return (-1, "\(error)") }
         try? tty?.close()   // only the child holds the terminal now: the master reads EOF when it exits
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer) }
+        defer { killer.cancel() }
         let ttyData = NSMutableData()
         let reader = DispatchGroup()
         if tty != nil, let progress {
             DispatchQueue.global(qos: .utility).async(group: reader) {
                 var buf = [UInt8](repeating: 0, count: 4096)
+                var tail = Data()   // the last bytes only: a progress code is short, the whole output is not
                 while true {
                     let n = read(master, &buf, buf.count)
                     if n < 0 && errno == EINTR { continue }
                     if n <= 0 { break }
                     ttyData.append(buf, length: n)
-                    let tail = (ttyData as Data).suffix(64)
+                    tail = (tail + buf[..<n]).suffix(64)
                     if let pct = percent(String(decoding: tail, as: UTF8.self)) { progress(pct) }
                 }
             }
@@ -168,8 +167,8 @@ enum Probe {
         return Int(last[..<end])
     }
 
-    static func qmd(_ args: [String], qos: QualityOfService = .default, progress: ((Int) -> Void)? = nil) -> Output {
-        let r = run("/usr/bin/env", ["qmd"] + args, qos: qos, progress: progress)
+    static func qmd(_ args: [String], qos: QualityOfService = .default, timeout: Double? = 120, progress: ((Int) -> Void)? = nil) -> Output {
+        let r = run("/usr/bin/env", ["qmd"] + args, qos: qos, timeout: timeout, progress: progress)
         return r.status == 127 ? (127, "qmd not found on your login shell's PATH") : r
     }
 
@@ -279,6 +278,14 @@ enum Probe {
         return ([root] + fixed.map(String.init)).joined(separator: "/")
     }
 
+    /// The extensions a pattern's files end in, lowercased: "**/*.md" → md, "*.{md,txt}" → md and txt, no pattern →
+    /// qmd's default md, no fixed extension ("**/*") → "*", any file (checked by `--selftest`).
+    static func extensions(_ pattern: String?) -> [String] {
+        guard let pattern else { return ["md"] }
+        guard let m = match(#"\.(?:\{([^{}*/.]+)\}|([^{}*/.]+))$"#, pattern) else { return ["*"] }
+        return (m[1].isEmpty ? m[2] : m[1]).lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     /// Embedding chunks, records of deleted files and content hashes `qmd cleanup --dry-run` would remove
     /// ("Would remove 3 orphaned embedding chunks"; checked by `--selftest`).
     static func orphans(_ out: String) -> Int {
@@ -308,6 +315,10 @@ enum Probe {
     static func indexPass(cleanup: Bool = false, progress: ((String, Int) -> Void)? = nil) -> (result: Output, model: String?) {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: (indexLog as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // One pass at a time across processes: `--do reindex` waits for the menu app's pass, and the other way round.
+        let lock = open(indexLog + ".lock", O_CREAT | O_RDWR, 0o644)
+        defer { if lock >= 0 { close(lock) } }
+        if lock >= 0 { flock(lock, LOCK_EX) }
         if let size = (try? fm.attributesOfItem(atPath: indexLog))?[.size] as? Int, size > 5_000_000 {
             try? fm.removeItem(atPath: indexLog)   // keep the log small; the latest passes are what matter
         }
@@ -327,7 +338,7 @@ enum Probe {
         // cleanup last: drop the orphans, then vacuum what update and embed left. Background QoS: efficiency cores, throttled I/O.
         for step in [["update"]] + (lowPower ? [] : [["embed"]]) + (cleanup ? [["cleanup"]] : []) {
             log("\(stamp()) qmd \(step.joined(separator: " "))\n")
-            r = qmd(step, qos: .background, progress: progress.map { p in { p(step[0], $0) } })
+            r = qmd(step, qos: .background, timeout: nil, progress: progress.map { p in { p(step[0], $0) } })
             log(r.out.hasSuffix("\n") || r.out.isEmpty ? r.out : r.out + "\n")
             if step == ["embed"] { model = embedModel(r.out) }
             if r.status != 0 { break }
@@ -374,9 +385,14 @@ enum Probe {
     /// is qmd's `/` form.
     /// shortcut: a "?" in the key is read by qmd as a query string; quote it if a folder name ever has one.
     static func setContext(_ collection: String, key: String, to text: String) -> String? {
-        let url = collection == "*" ? "/" : "qmd://\(collection)/\(key)"
-        let r = qmd(text.isEmpty ? ["context", "rm", "--", url] : ["context", "add", "--", url, text])
+        let r = qmd(contextArgs(collection, key: key, text: text))
         return r.status == 0 ? nil : "qmd context \(text.isEmpty ? "rm" : "add"): \(lastLine(r.out))"
+    }
+
+    /// The qmd arguments `setContext` runs (checked by `--selftest`: the URL form is what keeps an edit from adding a twin key).
+    static func contextArgs(_ collection: String, key: String, text: String) -> [String] {
+        let url = collection == "*" ? "/" : "qmd://\(collection)/\(key)"
+        return text.isEmpty ? ["context", "rm", "--", url] : ["context", "add", "--", url, text]
     }
 
     /// The files `qmd ls <name>` lists, as paths in the collection ("757 B  Dec  9 14:39  qmd://wiki/Notes/ACID.md" →

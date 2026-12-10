@@ -24,6 +24,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     // Auto re-index
     var stream: FSEventStreamRef?
     var watched: [String] = []
+    var extensions: Set<String> = ["md"]      // the file extensions that trigger a pass (`IndexInfo.extensions`)
     var pending: DispatchWorkItem?
     var pendingAt: Date?                      // when the scheduled pass will run
     var recent: [(path: String, time: Date)] = []   // the latest changed paths, newest first
@@ -53,7 +54,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var searchTime: Double?                   // how long the shown results took, in seconds
     var hotKeyRef: EventHotKeyRef?            // the registered global hotkey (`hotKey`)
     var hotKeyHandler: EventHandlerRef?
-    lazy var contextsWindow = ContextsWindow()   // Contexts… (Index row), made on first use and reused
+    var contextsWindow: ContextsWindow?       // Contexts… (Index row), made on first use and reused
 
     var health: Health {
         if !snap.serverUp { return .down }
@@ -97,7 +98,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             DispatchQueue.main.async {
                 self.snap = s
                 self.busy = false
-                if full && s.index.error == nil { self.watch(s.index.paths) }   // a failed status keeps the watcher
+                if full && s.index.error == nil {   // a failed status keeps the watcher and the Contexts window as they were
+                    self.watch(s.index)
+                    let names = s.index.collections.map(\.name)   // a collection added or removed: the open Contexts window follows
+                    if let w = self.contextsWindow, w.window?.isVisible == true, w.collections != names { w.load(names) }
+                }
                 if !self.started {                    // first probe done: start what should run
                     self.started = true
                     if autoIndex { self.reindex() }   // catch up on changes made while we were not running
@@ -139,7 +144,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
 
     // MARK: Watcher
 
-    func watch(_ paths: [String]) {
+    func watch(_ ix: IndexInfo) {
+        extensions = ix.extensions
+        let paths = ix.paths
         guard paths != watched else { return }
         if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); stream = nil }
         watched = paths
@@ -149,7 +156,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
             let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
-            let hits = (0..<min(count, changed.count)).filter { App.triggers(changed[$0], flags[$0], roots: app.watched) }
+            let hits = (0..<min(count, changed.count)).filter { App.triggers(changed[$0], flags[$0], roots: app.watched, extensions: app.extensions) }
             if !hits.isEmpty { app.changed(hits.map { changed[$0] }) }
         }
         guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
@@ -162,11 +169,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     }
 
     /// Does this FSEvents event change what qmd indexes? A content change (created, modified, renamed,
-    /// removed; not xattr/metadata-only, which iCloud and Spotlight do all the time) to a .md file, or to a
-    /// folder (a folder moved in, or deleted to the Trash, sends no events for its files), or a rescan after
-    /// dropped events. Never inside hidden folders (.git, .obsidian, .trash…).
-    /// shortcut: ignores each collection's glob pattern; a stray pass is a cheap no-op for qmd.
-    static func triggers(_ path: String, _ f: FSEventStreamEventFlags, roots: [String]) -> Bool {
+    /// removed; not xattr/metadata-only, which iCloud and Spotlight do all the time) to a file with one of the
+    /// watched patterns' `extensions` ("*": any), or to a folder (a folder moved in, or deleted to the Trash, sends
+    /// no events for its files), or a rescan after dropped events. Never inside hidden folders (.git, .obsidian, .trash…).
+    /// shortcut: matches the patterns' extensions, not their whole glob; a stray pass is a cheap no-op for qmd.
+    static func triggers(_ path: String, _ f: FSEventStreamEventFlags, roots: [String], extensions: Set<String> = ["md"]) -> Bool {
         let root = roots.first { path.hasPrefix($0) } ?? ""
         guard !path.dropFirst(root.count).contains("/.") else { return false }
         if f & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 { return true }
@@ -174,7 +181,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemModified)
         guard f & content != 0 else { return false }
         if f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0 { return true }
-        return f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) != 0 && path.lowercased().hasSuffix(".md")
+        guard f & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) != 0 else { return false }
+        return extensions.contains("*") || extensions.contains((path as NSString).pathExtension.lowercased())
     }
 
     func changed(_ paths: [String]) {
@@ -289,10 +297,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         NSPasteboard.general.setString(s, forType: .string)
     }
 
-    /// Copy URL, Copy for Claude Code, Copy for Claude Desktop (the server row's submenu).
+    /// Copy URL (the server row's submenu).
     @objc func copyServerURL() { copy(serverURL) }
-    @objc func copyClaudeCode() { copy("claude mcp add --transport http qmd \(serverURL)") }
-    @objc func copyClaudeDesktop() { copy(Probe.desktopEntry(qmd: Probe.qmdPath, path: Probe.env["PATH"] ?? "")) }
 
     @objc func restartServer() {
         serverEnabled = true
@@ -303,7 +309,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     @objc func toggleWatch(_ sender: NSMenuItem) {
         guard let c = sender.representedObject as? String else { return }
         unwatchedCollections = unwatchedCollections.contains(c) ? unwatchedCollections.filter { $0 != c } : unwatchedCollections + [c]
-        watch(snap.index.paths)
+        watch(snap.index)
     }
 
     /// Add Folder… (Index row): a folder becomes a collection, named after it, with qmd's default **/*.md pattern.
@@ -319,7 +325,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     }
 
     /// Contexts… (Index row): the collections as folder trees, with the context each folder or file has.
-    @objc func showContexts() { contextsWindow.show(snap.index.collections.map(\.name)) }
+    @objc func showContexts() {
+        if contextsWindow == nil { contextsWindow = ContextsWindow() }
+        contextsWindow?.show(snap.index.collections.map(\.name))
+    }
 
     /// Remove <name>… (Option on a collection in the Index row): drops its documents from the index, not its files.
     @objc func removeCollection(_ sender: NSMenuItem) {

@@ -210,8 +210,6 @@ extension App {
         section("Status")
         let server = NSMenu()
         add("Copy URL", #selector(copyServerURL), icon: "doc.on.doc", to: server)
-        add("Copy for Claude Code", #selector(copyClaudeCode), icon: "terminal", to: server)
-        add("Copy for Claude Desktop", #selector(copyClaudeDesktop), icon: "curlybraces", to: server)
         add("Restart Server", #selector(restartServer), icon: "arrow.counterclockwise", to: server)
         add(serverEnabled ? "Stop Server" : "Start Server", #selector(toggleServer), icon: serverEnabled ? "stop.circle" : "play.circle", to: server)
         server.addItem(.separator())
