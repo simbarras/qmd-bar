@@ -1,12 +1,39 @@
+<div align="center">
+
 # QMD Bar
 
-A macOS menu bar app that keeps [qmd](https://github.com/tobi/qmd) running for you:
+**Your notes, one keystroke away.**
+Local search and an always-on MCP server for [qmd](https://github.com/tobi/qmd), right in the macOS menu bar.
 
-- **MCP server**: starts `qmd mcp --http --daemon` at launch (`http://localhost:8181/mcp`; **Copy URL** in the server row's submenu) and starts it again if it stops or hangs (`qmd mcp stop` first).
-- **Auto re-index**: watches the folder of every qmd collection and runs `qmd update` then `qmd embed` once markdown changes have settled (30 s by default, pick 10 s to 10 min under **Re-index Delay** in the Watching row's submenu). The menu shows how many collections are watched, the latest changed files and a countdown to the next pass (**Re-index Now** in the Last index row's submenu skips it). **Re-index and Clean Up** in the Last index row's submenu runs `qmd cleanup` after the pass; **Open Index Log** sits next to it, and the notification a failing pass posts opens it too. It also runs one pass at launch to catch up.
-- **Status**: docs, vectors, collections and pending work from `qmd status`. Each status row holds its actions in a submenu; a "… need …" note re-indexes on click; plain info rows are disabled.
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple) ![Swift](https://img.shields.io/badge/Swift-AppKit-orange?logo=swift) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-Requirements: macOS 14+, and `qmd` on your login shell's PATH (the app reads your shell's environment, so Homebrew, nvm and bun installs all work). Add your folders with **Add Folder…** in the Index row's submenu (or `qmd collection add`).
+<img src="docs/demo.gif" alt="QMD Bar demo: searching notes from the menu bar, results with their score, then the server, watcher and index status" width="560">
+
+</div>
+
+## Why QMD Bar
+
+qmd turns your markdown folders into a hybrid keyword + semantic search engine that Claude and other MCP clients can query. QMD Bar keeps it running, keeps it fresh, and puts it under your fingertips: no terminal, no launchd jobs, no scripts.
+
+- **⌃⌥Space to search, from anywhere.** Keyword, semantic or hybrid search across the collections you pick, optional reranking, results as you type. Return opens the top hit; Option-click reveals it in Finder.
+- **An MCP server that stays up.** Starts qmd's HTTP server at launch and replaces it if it stops or hangs. One click copies the setup for Claude Code or Claude Desktop.
+- **An index that is never stale.** Watches your collection folders and re-indexes once edits settle (30 s of quiet by default, 10 s to 10 min under **Re-index Delay**), with the latest changed files and a countdown in the menu. Runs on efficiency cores, skips embedding in Low Power Mode, and notifies you only when something fails.
+- **Health at a glance.** Server, watcher, last pass, docs, vectors and orphans, with every action one submenu away.
+- **Contexts made visible.** A window to see and edit the context qmd sends with each hit, folder by folder, and spot the folders that have none.
+
+## Get started
+
+Requirements: macOS 14+, and `qmd` on your login shell's PATH (Homebrew, nvm and bun installs all work: the app reads your shell's environment).
+
+```bash
+./build.sh   # builds build/QMD Bar.app, installs it in ~/Applications and launches it
+```
+
+Then add your folders with **Add Folder…** in the Index row's submenu (or `qmd collection add`), and point your MCP client at `http://localhost:8181/mcp` (**Copy for Claude Code** / **Copy for Claude Desktop** in the server row's submenu).
+
+The server is a qmd daemon: it keeps serving after you quit the app.
+
+## The menu
 
 | Icon | Meaning |
 |---|---|
@@ -15,7 +42,12 @@ Requirements: macOS 14+, and `qmd` on your login shell's PATH (the app reads you
 | magnifier + ! | auto re-index paused, last pass failed, or `qmd status` failed |
 | triangle + ! | server down |
 
+<details>
+<summary>Every row and action</summary>
+
 Menu: search on top (⌃⌥Space, or the one picked in **Settings › Search Hotkey**, opens the menu from any app, the search field focused), then the status rows, each with its actions in a submenu. **Server** row: **Copy URL**, **Copy for Claude Code** (the `claude mcp add` command), **Copy for Claude Desktop** (the `qmd` entry to paste under `mcpServers` in `claude_desktop_config.json`), **Restart Server**, **Stop/Start Server**, **Open Server Log** (qmd's `~/.cache/qmd/mcp.log`). **Watching** row: **Pause/Resume Auto Re-index**, **Re-index Delay**, a tick per collection to watch or skip. **Index** row: a collection's folder opens in Finder; hold Option for **Remove <name>…** (after a confirm, `qmd collection remove`: its documents leave the index, its files stay); **Add Folder…** makes a folder a collection (`qmd collection add`, named after the folder, every `.md` in it), then re-indexes; **Contexts…** opens a window with a first row **All collections** (the global context, sent with every hit), then each collection as a folder tree (the folders holding indexed notes, from `qmd ls`) and the context each folder or file has (`qmd context list`), or, greyed, the one it inherits: qmd sends every hit the global context and every context set on a folder above it (or on any path its path starts with), general first; hover a row to see each piece and where it comes from; a folder with no context at all (none of its own, none inherited) shows an orange folder and **No context**, a collapsed row says how many it hides, and the window's subtitle counts them; double-click a row (or press Return) to write or change its context, empty text removes it, Escape cancels; while it is open, a change to qmd's config (`qmd context add` in a terminal, a hand edit of `index.yml`) shows up in it within a second. **Last index** row: **Re-index Now** (⌘R; while indexing it queues one more pass), **Re-index and Clean Up**, **Open Index Log** (`~/Library/Logs/QMD Bar/index.log`). Then **Settings**: **Default Search** (the collections search starts with), **Rerank by Default**, **Minimum Score** (hide results below a relevance of 10–70%, or None), **Search Hotkey** (⌃⌥Space, ⌥Space, ⇧⌘Space, ⌃⌥Q or None; ⌘Space and ⌃Space are left out: Spotlight and input-source switching), **Launch at Login**. Then **Quit** (⌘Q) at the bottom. The server is a qmd daemon, so it keeps serving after you quit the app.
+
+</details>
 
 ## What it runs
 
@@ -37,12 +69,6 @@ Every command runs as `qmd …` with your login shell's environment. Nothing els
 | **Resume Auto Re-index**, leaving Low Power Mode | A re-index |
 | **Contexts…** (Index row) | `qmd context list`, then `qmd ls <name>` per collection; an edited context: `qmd context add -- qmd://<name>/<path> "<text>"` (replaces), or `qmd context rm -- qmd://<name>/<path>` when emptied; the All collections row: `qmd context add -- / "<text>"` / `qmd context rm -- /` |
 | Typing in the search field | `POST http://localhost:<port>/query` on the running server: keyword + semantic search of the text, reranked when the Rerank box is ticked (default from **Settings › Rerank by Default**; the same search as the MCP `query` tool); Return opens the top result, Option-click a result or a recent change to reveal it in Finder |
-
-## Install
-
-```bash
-./build.sh   # builds build/QMD Bar.app, installs it in ~/Applications and launches it
-```
 
 ## Settings
 
