@@ -221,16 +221,10 @@ extension App {
         else { serverRow = add("Server starting…", dot: .systemOrange) }
         serverRow.submenu = server
 
-        let pending = pendingAt.map { "Change detected · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
+        let pending = pendingAt.map { "\(changedText) · re-index in \(Self.duration(max(0, $0.timeIntervalSinceNow.rounded())))" }
         let watching = NSMenu()
         add(autoIndex ? "Pause Auto Re-index" : "Resume Auto Re-index", #selector(toggleAutoIndex), icon: autoIndex ? "pause.circle" : "play.circle", to: watching)
-        let delayMenu = NSMenu()
-        for d in delays {
-            let i = add(Self.duration(d), #selector(setDelay(_:)), to: delayMenu)
-            i.representedObject = d
-            i.state = d == settle ? .on : .off
-        }
-        add("Re-index Delay: \(Self.duration(settle))", icon: "timer", to: watching).submenu = delayMenu
+        add("Re-index Delay…", #selector(showCurve), icon: "timer", to: watching)
         // A collection per row, ticked if watched; opening its folder is the Index row's job.
         let cols = ix.collections.filter { ix.roots[$0.name] != nil }
         let watchedCols = cols.filter { !unwatchedCollections.contains($0.name) }

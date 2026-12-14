@@ -26,7 +26,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     var watched: [String] = []
     var extensions: Set<String> = ["md"]      // the file extensions that trigger a pass (`IndexInfo.extensions`)
     var pending: DispatchWorkItem?
-    var pendingAt: Date?                      // when the scheduled pass will run
+    var pendingAt: Date? { didSet { showWaiting() } }   // when the scheduled pass will run
+    var lastChange = Date.distantPast         // the quiet window starts here
+    var changes: [String: Int] = [:]          // the files changed since the last pass, with their score (`score`)
+    var known: Set<String> = []               // the files there are, to tell a new one from an edit
+    var folderChanged = false                 // a folder too: how many files that is is unknown
+    var curveWindow: CurveWindow?             // Re-index Delay… (Watching row), made on first use and reused
     var recent: [(path: String, time: Date)] = []   // the latest changed paths, newest first
     var indexing = false
     var dirty = false                         // changes arrived during a pass: run another one after it
@@ -145,11 +150,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
     // MARK: Watcher
 
     func watch(_ ix: IndexInfo) {
-        extensions = ix.extensions
         let paths = ix.paths
-        guard paths != watched else { return }
+        guard paths != watched || ix.extensions != extensions else { return }
+        extensions = ix.extensions
         if let s = stream { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); stream = nil }
         watched = paths
+        known = Probe.files(paths, extensions: extensions)
         guard !paths.isEmpty else { return }
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
@@ -157,7 +163,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             let app = Unmanaged<App>.fromOpaque(info!).takeUnretainedValue()
             let changed = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
             let hits = (0..<min(count, changed.count)).filter { App.triggers(changed[$0], flags[$0], roots: app.watched, extensions: app.extensions) }
-            if !hits.isEmpty { app.changed(hits.map { changed[$0] }) }
+            if !hits.isEmpty {
+                app.changed(hits.map { changed[$0] }, folder: hits.contains { flags[$0] & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile) == 0 })
+            }
         }
         guard let s = FSEventStreamCreate(nil, callback, &ctx, paths as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 2,
@@ -185,26 +193,66 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         return extensions.contains("*") || extensions.contains((path as NSString).pathExtension.lowercased())
     }
 
-    func changed(_ paths: [String]) {
+    /// `folder`: one of them is a folder (moved, deleted…), or a rescan: its files send no events of their own.
+    func changed(_ paths: [String], folder: Bool) {
         for p in paths {
             recent.removeAll { $0.path == p }
             recent.insert((p, Date()), at: 0)
         }
         recent = Array(recent.prefix(5))
+        lastChange = Date()
+        for p in Set(paths) {
+            let exists = FileManager.default.fileExists(atPath: p)
+            changes[p] = App.score(changes[p] ?? 0, exists: exists, known: known.contains(p), scores)
+            if exists { known.insert(p) } else { known.remove(p) }
+        }
+        if folder { folderChanged = true }   // `known` is listed again by the next pass: until then the score is unknown
         schedule()
     }
 
-    /// (Re)start the quiet window: the pass runs `settle` seconds after the last change.
+    /// A file's score after one more event (at most one per file in each 2 s batch): a new file or a deleted one sets it,
+    /// an edit adds to it. From the disk and `known`, not the event's flags: "created" stays on later edits, and is also
+    /// what an editor that saves by replacing the file sends (checked by `--selftest`).
+    static func score(_ before: Int, exists: Bool, known: Bool, _ scores: [Int]) -> Int {
+        !exists ? scores[2] : known ? before + scores[1] : scores[0]
+    }
+
+    /// The score of the changes since the last pass, all files together; nil: unknown, a folder changed.
+    var score: Int? { folderChanged ? nil : changes.values.reduce(0, +) }
+    /// The waiting changes, as the Watching row and the curve window name them.
+    var changedText: String {
+        folderChanged ? "Folder changed" : "\(changes.count) file\(changes.count == 1 ? "" : "s") changed (score \(score ?? 0))"
+    }
+    /// The quiet time the waiting changes need.
+    var delay: Double { quiet(score, delayCurve) }
+
+    /// (Re)start the quiet window: the pass runs `delay` seconds after the last change.
     func schedule() {
         guard autoIndex else { return }
         pending?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.reindex() }
         pending = w
-        pendingAt = Date() + settle
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: w)
+        let wait = max(0, (lastChange + delay).timeIntervalSinceNow)
+        pendingAt = Date() + wait
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + wait, execute: w)   // wall: `deadline` stops while the Mac sleeps
         updateIcon()
         rebuildIfOpen()
     }
+
+    /// Re-index Delay… (Watching row): the delay curve's window.
+    @objc func showCurve() {
+        if curveWindow == nil {
+            curveWindow = CurveWindow { [weak self] in
+                guard let self else { return }
+                if self.pendingAt != nil { self.schedule() }
+            }
+        }
+        showWaiting()
+        curveWindow?.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)   // an LSUIElement app's window opens behind the front app otherwise
+    }
+
+    func showWaiting() { curveWindow?.show(waiting: pendingAt == nil ? nil : (changedText, score, delay)) }
 
     // MARK: Server
 
@@ -252,6 +300,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
         }
         guard !indexing else { dirty = true; return }
         indexing = true
+        changes = [:]   // this pass takes them
+        if folderChanged { known = Probe.files(watched, extensions: extensions) }
+        folderChanged = false
         let cleanup = cleanupNext
         cleanupNext = false
         updateIcon()
@@ -379,12 +430,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldD
             serverEnabled = true
             startServer()
         }
-    }
-
-    @objc func setDelay(_ sender: NSMenuItem) {
-        guard let d = sender.representedObject as? Double else { return }
-        settle = d
-        if pendingAt != nil { schedule() }   // a waiting pass now uses the new delay
     }
 
     /// The collections the search covers: the ticked ones, in qmd's order.

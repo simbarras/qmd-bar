@@ -168,8 +168,14 @@ enum Probe {
         return Int(last[..<end])
     }
 
+    /// An argument for sh with every byte escaped ($'\xc3\xa9'): Process decomposes accents (é → e + ´) in arguments and
+    /// environment, and qmd compares bytes, so it would not find "Café.md" (checked by `--selftest`).
+    static func quoted(_ arg: String) -> String {
+        "$'" + arg.utf8.map { String(format: "\\x%02x", $0) }.joined() + "'"
+    }
+
     static func qmd(_ args: [String], qos: QualityOfService = .default, timeout: Double? = 120, progress: ((Int) -> Void)? = nil) -> Output {
-        let r = run("/usr/bin/env", ["qmd"] + args, qos: qos, timeout: timeout, progress: progress)
+        let r = run("/bin/sh", ["-c", "exec qmd " + args.map(quoted).joined(separator: " ")], qos: qos, timeout: timeout, progress: progress)
         return r.status == 127 ? (127, "qmd not found on your login shell's PATH") : r
     }
 
@@ -285,6 +291,16 @@ enum Probe {
         guard let pattern else { return ["md"] }
         guard let m = match(#"\.(?:\{([^{}*/.]+)\}|([^{}*/.]+))$"#, pattern) else { return ["*"] }
         return (m[1].isEmpty ? m[2] : m[1]).lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The files in these folders that the watcher would react to (`App.triggers`): these extensions, outside hidden folders.
+    static func files(_ folders: [String], extensions: Set<String>) -> Set<String> {
+        var all: Set<String> = []
+        for f in folders {
+            for case let url as URL in FileManager.default.enumerator(at: URL(fileURLWithPath: f), includingPropertiesForKeys: nil, options: .skipsHiddenFiles) ?? .init()
+            where extensions.contains("*") || extensions.contains(url.pathExtension.lowercased()) { all.insert(url.path) }
+        }
+        return all
     }
 
     /// Embedding chunks, records of deleted files and content hashes `qmd cleanup --dry-run` would remove
@@ -412,8 +428,10 @@ enum Probe {
                                      "limit": 10, "rerank": rerank, "minScore": minScore]
         if !collections.isEmpty { params["collections"] = collections }
         let body = try! JSONSerialization.data(withJSONObject: params)
-        let r = run("/usr/bin/curl", ["-sS", "--max-time", "120", "-H", "Content-Type: application/json",
-                                      "--data-binary", String(decoding: body, as: UTF8.self), "http://localhost:\(port)/query"], env: nil)
+        // `quoted`: with its accents decomposed, qmd's keyword search cuts "théorème" into "the ore me" and finds nothing.
+        let args = ["-sS", "--max-time", "120", "-H", "Content-Type: application/json",
+                    "--data-binary", String(decoding: body, as: UTF8.self), "http://localhost:\(port)/query"]
+        let r = run("/bin/sh", ["-c", "exec /usr/bin/curl " + args.map(quoted).joined(separator: " ")], env: nil)
         guard r.status == 0 else { return ([], "Search needs the server: \(lastLine(r.out))") }
         return hits(r.out, roots: roots)
     }

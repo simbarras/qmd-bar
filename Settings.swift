@@ -6,12 +6,27 @@ import Carbon.HIToolbox
 let prefs = UserDefaults.standard
 /// The MCP server's port. Read once: restart the app after changing it.
 let port = prefs.integer(forKey: "port") > 0 ? prefs.integer(forKey: "port") : 8181
-/// Seconds of quiet after the last change before a re-index pass (Re-index Delay menu).
-var settle: Double {
-    get { prefs.double(forKey: "settleSeconds") > 0 ? prefs.double(forKey: "settleSeconds") : 30 }
-    set { prefs.set(newValue, forKey: "settleSeconds") }
+let delays: [Double] = [10, 30, 60, 120, 300, 600]   // the delay curve's axis: its ends and gridlines
+/// The delay curve: seconds of quiet before a re-index pass, at each of `curveScores` (`quiet`; Re-index Delay…).
+/// The default lets small edits batch up and big ones go early: a pass takes about as long for 1 file as for 20.
+var delayCurve: [Double] {
+    get {
+        let c = prefs.array(forKey: "delayCurve")?.compactMap { Double("\($0)") } ?? []   // `defaults write -array` stores strings
+        if c.count == curveScores.count && c.allSatisfy({ $0 > 0 }) { return c }
+        let old = prefs.double(forKey: "settleSeconds")   // the single delay picked before the curve existed: a flat one
+        return old > 0 ? curveScores.map { _ in old } : [600, 300, 60, 10]
+    }
+    set { prefs.set(newValue, forKey: "delayCurve") }
 }
-let delays: [Double] = [10, 30, 60, 120, 300, 600]   // choices in the Re-index Delay menu
+let curveScores: [Double] = [1, 10, 100, 1000]   // where the curve has its points; a higher score waits as long as the last one
+/// What a new file, each edit and a deleted file add to the score of the waiting changes (`App.score`; the curve window's steppers).
+var scores: [Int] {
+    get {
+        let s = prefs.array(forKey: "changeScores")?.compactMap { Int("\($0)") } ?? []
+        return s.count == 3 && s.allSatisfy { $0 >= 0 } ? s : [5, 1, 1]
+    }
+    set { prefs.set(newValue, forKey: "changeScores") }
+}
 /// Keep the MCP server up (Stop/Start Server).
 var serverEnabled: Bool {
     get { prefs.object(forKey: "serverEnabled") as? Bool ?? true }

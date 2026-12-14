@@ -4,7 +4,7 @@
 //   - the index numbers from `qmd status`
 // Only requirement: qmd on your login shell's PATH. Build and install: ./build.sh
 // Code: Settings.swift (UserDefaults), Probe.swift (qmd calls and parsing), App.swift (state, watcher,
-// server, actions), Menu.swift (icon and menu), Contexts.swift (the Contexts window), main.swift (command line and launch).
+// server, actions), Menu.swift (icon and menu), Contexts.swift (the Contexts window), Curve.swift (the delay curve and its window), main.swift (command line and launch).
 
 import AppKit
 
@@ -21,7 +21,9 @@ let usage = """
       --help, -h              show this help
 
     settings: defaults write com.simbarras.qmd-bar port -int <port>          (default 8181)
-              defaults write com.simbarras.qmd-bar settleSeconds -int <s>    (default 30, also in the menu)
+              defaults write com.simbarras.qmd-bar delayCurve -array 600 300 60 10
+                                                     (seconds of quiet before a re-index at a change score of 1, 10, 100, 1000: the default; also in the menu)
+              defaults write com.simbarras.qmd-bar changeScores -array 5 1 1 (score of a new file, each edit, a deleted file; also in the menu's Re-index Delay…)
               defaults write com.simbarras.qmd-bar defaultSearchCollections -array wiki ops
                                                      (collections ticked for search; default: qmd's default ones, also in the menu)
               defaults write com.simbarras.qmd-bar rerankSearch -bool true   (default false, also in the menu)
@@ -171,6 +173,16 @@ if CommandLine.arguments.contains("--selftest") {
     let modified = ev(file | kFSEventStreamEventFlagItemModified)
     check(App.triggers("/v/a.TXT", modified, roots: roots, extensions: ["md", "txt"]) && !App.triggers("/v/a.txt", modified, roots: roots)
           && App.triggers("/v/a.png", modified, roots: roots, extensions: ["*"]), "triggers: extensions")
+    // the delay curve: its points, halfway between two on the log axis, and the ends
+    let curve: [Double] = [600, 300, 60, 10]
+    check([1, 10, 100, 1000].map { quiet($0, curve) } == curve && quiet(32, [100, 100, 25, 25]) == 50
+          && quiet(0, curve) == 600 && quiet(50_000, curve) == 10 && quiet(nil, curve) == 10, "quiet")
+    // a file's score: new, edited twice, deleted, then back; an edit of a known file
+    var known = false
+    let steps = [true, true, true, false, true].reduce(into: [0]) { $0.append(App.score($0.last!, exists: $1, known: known, [5, 1, 1])); known = $1 }
+    check(steps == [0, 5, 6, 7, 1, 5] && App.score(0, exists: true, known: true, [5, 1, 1]) == 1, "score: \(steps)")
+    let accent = Probe.run("/bin/sh", ["-c", "printf %s " + Probe.quoted("Café's \"$HOME\".md")], env: nil).out
+    check(Array(accent.utf8) == Array("Café's \"$HOME\".md".utf8), "quoted: \(accent)")
     print(failed == 0 ? "selftest ok" : "selftest: \(failed) failed")
     exit(failed == 0 ? 0 : 1)
 }
